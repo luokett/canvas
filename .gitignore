@@ -25,3 +25,10 @@ experiments/**/build/**
 !third_party/webview2-sdk/runtimes/win-x64/
 !third_party/webview2-sdk/runtimes/win-x64/native/
 !third_party/webview2-sdk/runtimes/win-x64/native/WebView2Loader.dll
+!third_party/mpv/
+!third_party/mpv/mpv.exe
+!third_party/mpv/mpv.com
+!third_party/mpv/d3dcompiler_43.dll
+!third_party/mpv/D3Dcompiler_47.dll
+!third_party/mpv/mpv/
+!third_party/mpv/mpv/fonts.conf
