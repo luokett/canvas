@@ -1,0 +1,4 @@
+# Keep the repository limited to the source tree.
+*
+!src/
+!src/**

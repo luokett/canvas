@@ -1,0 +1,796 @@
+#include "WebWallpaperView.h"
+
+#ifdef Q_OS_WIN
+
+#include <QCoreApplication>
+#include <QFileInfo>
+#include <QLibrary>
+#include <QPointer>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QResizeEvent>
+#include <QStandardPaths>
+#include <QDir>
+#include <QUrl>
+#include <QFile>
+#include <QMimeDatabase>
+#include <QJsonDocument>
+#include <QJsonValue>
+#include <QRegularExpression>
+#include <QTimer>
+
+#include <atomic>
+#include <algorithm>
+
+namespace {
+
+template <typename Interface, const IID &InterfaceId>
+class CallbackBase : public Interface {
+public:
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_references; }
+
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG remaining = --m_references;
+        if (remaining == 0) delete this;
+        return remaining;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **object) override
+    {
+        if (!object) return E_POINTER;
+        if (iid == IID_IUnknown || iid == InterfaceId) {
+            *object = static_cast<Interface *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *object = nullptr;
+        return E_NOINTERFACE;
+    }
+
+private:
+    std::atomic<ULONG> m_references {1};
+};
+
+class EnvironmentHandler final : public CallbackBase<
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler,
+    IID_ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> {
+public:
+    EnvironmentHandler(WebWallpaperView *view, quint64 generation)
+        : m_view(view), m_generation(generation) {}
+
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Environment *environment) override
+    {
+        if (m_view) m_view->environmentCompleted(result, environment, m_generation);
+        return S_OK;
+    }
+
+private:
+    QPointer<WebWallpaperView> m_view;
+    quint64 m_generation = 0;
+};
+
+class ControllerHandler final : public CallbackBase<
+    ICoreWebView2CreateCoreWebView2ControllerCompletedHandler,
+    IID_ICoreWebView2CreateCoreWebView2ControllerCompletedHandler> {
+public:
+    ControllerHandler(WebWallpaperView *view, quint64 generation)
+        : m_view(view), m_generation(generation) {}
+
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT result, ICoreWebView2Controller *controller) override
+    {
+        if (m_view) m_view->controllerCompleted(result, controller, m_generation);
+        return S_OK;
+    }
+
+private:
+    QPointer<WebWallpaperView> m_view;
+    quint64 m_generation = 0;
+};
+
+class NavigationCompletedHandler final : public CallbackBase<
+    ICoreWebView2NavigationCompletedEventHandler,
+    IID_ICoreWebView2NavigationCompletedEventHandler> {
+public:
+    explicit NavigationCompletedHandler(WebWallpaperView *view) : m_view(view) {}
+
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) override
+    {
+        BOOL succeeded = FALSE;
+        COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+        UINT64 navigationId = 0;
+        if (args) {
+            args->get_IsSuccess(&succeeded);
+            args->get_WebErrorStatus(&status);
+            args->get_NavigationId(&navigationId);
+        }
+        if (m_view) m_view->navigationCompleted(succeeded == TRUE, static_cast<int>(status), navigationId);
+        return S_OK;
+    }
+
+private:
+    QPointer<WebWallpaperView> m_view;
+};
+
+class NavigationStartingHandler final : public CallbackBase<
+    ICoreWebView2NavigationStartingEventHandler,
+    IID_ICoreWebView2NavigationStartingEventHandler> {
+public:
+    explicit NavigationStartingHandler(WebWallpaperView *view) : m_view(view) {}
+
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *args) override
+    {
+        UINT64 navigationId = 0;
+        QString uri;
+        if (args) {
+            args->get_NavigationId(&navigationId);
+            LPWSTR rawUri = nullptr;
+            if (SUCCEEDED(args->get_Uri(&rawUri)) && rawUri) {
+                uri = QString::fromWCharArray(rawUri);
+                CoTaskMemFree(rawUri);
+            }
+        }
+        if (m_view) m_view->navigationStarting(navigationId, uri);
+        return S_OK;
+    }
+
+private:
+    QPointer<WebWallpaperView> m_view;
+};
+
+class ScriptCompletedHandler final : public CallbackBase<
+    ICoreWebView2ExecuteScriptCompletedHandler,
+    IID_ICoreWebView2ExecuteScriptCompletedHandler> {
+public:
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT, LPCWSTR) override { return S_OK; }
+};
+
+using CreateEnvironmentWithOptions = HRESULT(STDAPICALLTYPE *)(
+    PCWSTR,
+    PCWSTR,
+    ICoreWebView2EnvironmentOptions *,
+    ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *);
+
+QString webViewDataDirectory(const QWidget *view)
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    // Preview and desktop players are independent WebView2 environments. They cannot
+    // safely initialize against the same user-data folder at the same time.
+    const QString path = QDir(base).filePath(QStringLiteral("webview2/%1").arg(reinterpret_cast<quintptr>(view), 0, 16));
+    QDir().mkpath(path);
+    return path;
+}
+
+} // namespace
+
+WebWallpaperView::WebWallpaperView(QWidget *parent) : QWidget(parent)
+{
+    setAttribute(Qt::WA_NativeWindow);
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setStyleSheet(QStringLiteral("background: #050505;"));
+}
+
+WebWallpaperView::~WebWallpaperView()
+{
+    releaseWebView();
+    delete m_loader;
+}
+
+void WebWallpaperView::loadLocalFile(const QString &path, const QJsonObject &project)
+{
+    if (!QFileInfo::exists(path)) {
+        emit loadFailed(QStringLiteral("网页入口文件不存在：%1").arg(path));
+        return;
+    }
+    ++m_loadGeneration;
+    m_navigationRetries = 0;
+    m_activeNavigationId = 0;
+    m_readyGeneration = 0;
+    m_expectedNavigationUrl.clear();
+    m_pendingPath = path;
+    m_pendingUrl = QUrl();
+    m_pendingProject = project;
+    m_remoteMode = false;
+    if (m_webView) {
+        navigatePendingUrl();
+        return;
+    }
+    if (m_environment) {
+        if (!m_creatingController) createController();
+        return;
+    }
+    if (!m_creatingEnvironment) createEnvironment();
+}
+
+void WebWallpaperView::loadUrl(const QUrl &url)
+{
+    if (!url.isValid()
+        || (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0
+            && url.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) != 0)) {
+        emit loadFailed(QStringLiteral("Remote URL must use HTTP or HTTPS."));
+        return;
+    }
+    ++m_loadGeneration;
+    m_navigationRetries = 0;
+    m_activeNavigationId = 0;
+    m_readyGeneration = 0;
+    m_expectedNavigationUrl.clear();
+    m_pendingPath.clear();
+    m_pendingUrl = QUrl();
+    m_pendingProject = {};
+    m_pendingUrl = url;
+    m_remoteMode = true;
+    if (m_webView) {
+        navigatePendingUrl();
+        return;
+    }
+    if (m_environment) {
+        if (!m_creatingController) createController();
+        return;
+    }
+    if (!m_creatingEnvironment) createEnvironment();
+}
+
+void WebWallpaperView::reload()
+{
+    if (m_webView && m_remoteMode) {
+        m_activeNavigationId = 0;
+        m_webView->Reload();
+        return;
+    }
+    if (m_pendingUrl.isValid()) {
+        loadUrl(m_pendingUrl);
+    }
+}
+
+void WebWallpaperView::setAudioSettings(qreal volume, bool muted)
+{
+    m_audioVolume = qBound<qreal>(0.0, volume, 1.0);
+    m_audioMuted = muted;
+    if (m_webView) applyAudioSettings();
+}
+
+void WebWallpaperView::setRenderPreferences(int qualityK, int targetFps)
+{
+    m_requestedQualityK = qualityK <= 1 ? 1 : qualityK >= 4 ? 4 : 2;
+    m_targetFps = targetFps <= 60 ? 60 : targetFps >= 100 ? 100 : 80;
+}
+
+void WebWallpaperView::setPaused(bool paused)
+{
+    m_paused = paused;
+    if (!m_webView) return;
+    const QString script = QStringLiteral(
+        "(function(paused){"
+        "try{if(window.wallpaperPropertyListener&&typeof window.wallpaperPropertyListener.setPaused==='function')"
+        "window.wallpaperPropertyListener.setPaused(paused);}catch(e){}"
+        "try{document.querySelectorAll('audio,video').forEach(function(media){"
+        "if(paused){media.__desktopCanvasWasPlaying=!media.paused;if(!media.paused)media.pause();}"
+        "else if(media.__desktopCanvasWasPlaying){var result=media.play();"
+        "if(result&&typeof result.catch==='function')result.catch(function(){});"
+        "media.__desktopCanvasWasPlaying=false;}});}catch(e){}"
+        "try{var context=window.__desktopCanvasAudioContext;"
+        "if(context){if(paused&&typeof context.suspend==='function')context.suspend();"
+        "if(!paused&&typeof context.resume==='function')context.resume();}}catch(e){}"
+        "})(%1);").arg(paused ? QStringLiteral("true") : QStringLiteral("false"));
+    m_webView->ExecuteScript(script.toStdWString().c_str(), new ScriptCompletedHandler());
+    if (m_controller) m_controller->put_IsVisible(paused ? FALSE : TRUE);
+}
+
+void WebWallpaperView::clear()
+{
+    ++m_loadGeneration;
+    stopPageMedia();
+    m_expectedNavigationUrl.clear();
+    m_activeNavigationId = 0;
+    m_readyGeneration = 0;
+    if (m_webView) m_webView->Navigate(L"about:blank");
+    m_pendingPath.clear();
+    m_pendingProject = {};
+    if (m_localServer) m_localServer->close();
+    m_servedFolder.clear();
+    m_modelResolution.clear();
+    m_paused = false;
+    m_remoteMode = false;
+    if (m_controller) m_controller->put_IsVisible(FALSE);
+}
+
+void WebWallpaperView::releaseWebView()
+{
+    clear();
+    if (m_controller) {
+        m_controller->Close();
+        m_controller->Release();
+        m_controller = nullptr;
+    }
+    if (m_webView) {
+        m_webView->Release();
+        m_webView = nullptr;
+    }
+    if (m_environment) {
+        m_environment->Release();
+        m_environment = nullptr;
+    }
+}
+
+bool WebWallpaperView::ensureLocalServer(const QString &folder)
+{
+    if (!m_localServer) {
+        m_localServer = new QTcpServer(this);
+        connect(m_localServer, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_localServer->nextPendingConnection()) {
+                const QString servedFolder = m_servedFolder;
+                connect(socket, &QTcpSocket::readyRead, socket,
+                        [this, socket, servedFolder, requestBuffer = QByteArray()]() mutable {
+                    requestBuffer += socket->readAll();
+                    if (requestBuffer.size() > 64 * 1024) {
+                        socket->write("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+
+                    const int headerEnd = requestBuffer.indexOf("\r\n\r\n");
+                    if (headerEnd < 0) return;
+
+                    const QByteArray requestLine = requestBuffer.left(requestBuffer.indexOf("\r\n"));
+                    const QList<QByteArray> fields = requestLine.split(' ');
+                    if (fields.size() < 2 || (fields.at(0) != "GET" && fields.at(0) != "HEAD")) {
+                        socket->write("HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+
+                    const QUrl requestUrl = QUrl::fromEncoded(fields.at(1));
+                    QString relative = requestUrl.path(QUrl::FullyDecoded);
+                    if (relative.isEmpty() || relative == QStringLiteral("/")) relative = QStringLiteral("/index.html");
+                    relative.replace('\\', '/');
+                    while (relative.startsWith('/')) relative.remove(0, 1);
+
+                    const QString root = QFileInfo(servedFolder).canonicalFilePath();
+                    const QString cleanRelative = QDir::cleanPath(relative);
+                    if (cleanRelative == QStringLiteral("..") || cleanRelative.startsWith(QStringLiteral("../"))) {
+                        socket->write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+
+                    const QString path = QDir(root).filePath(cleanRelative);
+                    const QFileInfo fileInfo(path);
+                    if (!fileInfo.exists() || !fileInfo.isFile()) {
+                        socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    const QString canonicalPath = fileInfo.canonicalFilePath();
+                    if (canonicalPath.isEmpty()
+                        || (!canonicalPath.startsWith(root + QLatin1Char('/'), Qt::CaseInsensitive)
+                            && canonicalPath.compare(root, Qt::CaseInsensitive) != 0)) {
+                        socket->write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+
+                    QFile file(canonicalPath);
+                    if (!file.open(QIODevice::ReadOnly)) {
+                        socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+
+                    const bool isMainScript = fileInfo.fileName().compare(QStringLiteral("main.js"), Qt::CaseInsensitive) == 0;
+                    QByteArray patchedData;
+                    qint64 contentLength = file.size();
+                    if (isMainScript && !m_modelResolution.isEmpty()) {
+                        patchedData = file.readAll();
+                        QString source = QString::fromUtf8(patchedData);
+                        const QRegularExpression modelExpression(
+                            QStringLiteral("let\\s+modelResolution\\s*=\\s*['\\\"](?:1k|2k|4k|8k)['\\\"]\\s*;"));
+                        patchedData = source.replace(modelExpression,
+                            QStringLiteral("let modelResolution = '%1';").arg(m_modelResolution)).toUtf8();
+                        contentLength = patchedData.size();
+                    }
+
+                    QString mime = QMimeDatabase().mimeTypeForFile(fileInfo).name();
+                    const QString suffix = fileInfo.suffix().toLower();
+                    if (suffix == QStringLiteral("js") || suffix == QStringLiteral("mjs")) mime = QStringLiteral("text/javascript");
+                    if (suffix == QStringLiteral("wasm")) mime = QStringLiteral("application/wasm");
+                    if (suffix == QStringLiteral("atlas") || suffix == QStringLiteral("glsl")) mime = QStringLiteral("text/plain");
+                    if (suffix == QStringLiteral("json")) mime = QStringLiteral("application/json");
+                    const QByteArray header = "HTTP/1.1 200 OK\r\nContent-Type: " + mime.toUtf8()
+                        + "\r\nContent-Length: " + QByteArray::number(contentLength)
+                        + "\r\nCache-Control: public, max-age=3600\r\nAccess-Control-Allow-Origin: *"
+                        + "\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
+                    socket->write(header);
+                    if (fields.at(0) == "GET") {
+                        if (isMainScript && !patchedData.isEmpty()) {
+                            socket->write(patchedData);
+                        } else {
+                            constexpr qint64 chunkSize = 64 * 1024;
+                            while (!file.atEnd()) {
+                                const QByteArray chunk = file.read(chunkSize);
+                                if (chunk.isEmpty()) break;
+                                socket->write(chunk);
+                                if (socket->bytesToWrite() > 4 * 1024 * 1024
+                                    && !socket->waitForBytesWritten(5000)) break;
+                            }
+                        }
+                    }
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+    }
+    if (!m_localServer->isListening() && !m_localServer->listen(QHostAddress::LocalHost)) {
+        emit loadFailed(QStringLiteral("本地网页壁纸服务无法启动：%1").arg(m_localServer->errorString()));
+        return false;
+    }
+    m_servedFolder = folder;
+    return true;
+}
+
+QString WebWallpaperView::selectModelResolution(const QString &folder) const
+{
+    const QDir assets(QDir(folder).filePath(QStringLiteral("assets")));
+    if (!assets.exists()) return {};
+
+    const QStringList directories = assets.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    QVector<QPair<int, QString>> available;
+    for (const QString &directory : directories) {
+        if (!directory.endsWith(QLatin1Char('k'), Qt::CaseInsensitive)) continue;
+        bool ok = false;
+        const int value = directory.left(directory.size() - 1).toInt(&ok);
+        if (ok && value > 0) available.append({value, directory});
+    }
+    if (available.isEmpty()) return {};
+
+    std::sort(available.begin(), available.end(), [](const auto &left, const auto &right) {
+        return left.first < right.first;
+    });
+    for (const auto &candidate : available) {
+        if (candidate.first == m_requestedQualityK) return candidate.second;
+    }
+    QString bestLower;
+    for (const auto &candidate : available) {
+        if (candidate.first < m_requestedQualityK) bestLower = candidate.second;
+    }
+    return bestLower.isEmpty() ? available.first().second : bestLower;
+}
+
+QJsonObject WebWallpaperView::projectProperties() const
+{
+    QJsonObject properties;
+    const QJsonObject general = m_pendingProject.value(QStringLiteral("general")).toObject();
+    const QJsonObject definitions = general.value(QStringLiteral("properties")).toObject();
+    for (auto it = definitions.constBegin(); it != definitions.constEnd(); ++it) {
+        const QJsonValue value = it.value().toObject().value(QStringLiteral("value"));
+        if (!value.isUndefined()) properties.insert(it.key(), QJsonObject {{QStringLiteral("value"), value}});
+    }
+    if (!m_modelResolution.isEmpty()) {
+        properties.insert(QStringLiteral("modelresolution"),
+                         QJsonObject {{QStringLiteral("value"), m_modelResolution}});
+    }
+    properties.insert(QStringLiteral("targetfps"),
+                     QJsonObject {{QStringLiteral("value"), m_targetFps}});
+    return properties;
+}
+
+void WebWallpaperView::applyProjectProperties()
+{
+    if (!m_webView) return;
+    const QString properties = QString::fromUtf8(QJsonDocument(projectProperties()).toJson(QJsonDocument::Compact));
+    const QString script = QStringLiteral(
+        "(function(){const props=%1;"
+        "if(window.wallpaperPropertyListener&&typeof window.wallpaperPropertyListener.applyUserProperties==='function')"
+        "window.wallpaperPropertyListener.applyUserProperties(props);"
+        "if(window.wallpaperPropertyListener&&typeof window.wallpaperPropertyListener.setPaused==='function')"
+        "window.wallpaperPropertyListener.setPaused(%2);"
+        "})();").arg(properties);
+    m_webView->ExecuteScript(script.arg(m_paused ? QStringLiteral("true") : QStringLiteral("false"))
+                                   .toStdWString().c_str(), new ScriptCompletedHandler());
+    if (m_controller) m_controller->put_IsVisible(m_paused ? FALSE : TRUE);
+    applyAudioSettings();
+}
+
+void WebWallpaperView::applyAudioSettings()
+{
+    if (!m_webView) return;
+    ICoreWebView2_8 *audioController = nullptr;
+    if (SUCCEEDED(m_webView->QueryInterface(IID_ICoreWebView2_8,
+                                             reinterpret_cast<void **>(&audioController))) && audioController) {
+        audioController->put_IsMuted(m_audioMuted ? TRUE : FALSE);
+        audioController->Release();
+    }
+    const QString script = QStringLiteral(
+        "(function(volume,muted){"
+        "window.__desktopCanvasAudioVolume=volume;"
+        "window.__desktopCanvasAudioMuted=muted;"
+        "document.querySelectorAll('audio,video').forEach(function(media){"
+        "media.volume=volume; media.muted=muted;"
+        "});"
+        "try{if(typeof bgm!=='undefined'&&bgm){bgm.volume=volume;bgm.muted=muted;}}catch(e){}"
+        "if(window.wallpaperPropertyListener&&typeof window.wallpaperPropertyListener.applyUserProperties==='function')"
+        "window.wallpaperPropertyListener.applyUserProperties({bgmvolume:{value:Math.round(volume*100)},voicevolume:{value:Math.round(volume*100)}});"
+        "})(%1,%2);")
+        .arg(QString::number(m_audioVolume, 'f', 4), m_audioMuted ? QStringLiteral("true") : QStringLiteral("false"));
+    m_webView->ExecuteScript(script.toStdWString().c_str(), new ScriptCompletedHandler());
+}
+
+void WebWallpaperView::stopPageMedia()
+{
+    if (!m_webView) return;
+    ICoreWebView2_8 *audioController = nullptr;
+    if (SUCCEEDED(m_webView->QueryInterface(IID_ICoreWebView2_8,
+                                             reinterpret_cast<void **>(&audioController))) && audioController) {
+        audioController->put_IsMuted(TRUE);
+        audioController->Release();
+    }
+    const QString script = QStringLiteral(
+        "(function(){"
+        "try{if(window.wallpaperPropertyListener&&typeof window.wallpaperPropertyListener.setPaused==='function')"
+        "window.wallpaperPropertyListener.setPaused(true);}catch(e){}"
+        "try{document.querySelectorAll('audio,video').forEach(function(media){"
+        "media.pause();media.currentTime=0;media.muted=true;media.removeAttribute('src');media.load();"
+        "});}catch(e){}"
+        "try{if(typeof bgm!=='undefined'&&bgm){bgm.pause();bgm.currentTime=0;bgm.muted=true;}}catch(e){}"
+        "try{if(window.__desktopCanvasAudioContext&&typeof window.__desktopCanvasAudioContext.suspend==='function')"
+        "window.__desktopCanvasAudioContext.suspend();}catch(e){}"
+        "})();");
+    m_webView->ExecuteScript(script.toStdWString().c_str(), new ScriptCompletedHandler());
+    m_webView->Stop();
+}
+
+void WebWallpaperView::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateBounds();
+}
+
+void WebWallpaperView::createEnvironment()
+{
+    if (!m_loader) {
+        m_loader = new QLibrary(QCoreApplication::applicationDirPath() + QStringLiteral("/WebView2Loader.dll"), this);
+    }
+    if (!m_loader->isLoaded() && !m_loader->load()) {
+        emit loadFailed(QStringLiteral("无法加载 WebView2Loader.dll。"));
+        return;
+    }
+
+    const auto createEnvironment = reinterpret_cast<CreateEnvironmentWithOptions>(
+        m_loader->resolve("CreateCoreWebView2EnvironmentWithOptions"));
+    if (!createEnvironment) {
+        emit loadFailed(QStringLiteral("未找到 WebView2 加载器入口。"));
+        return;
+    }
+
+    const std::wstring dataPath = webViewDataDirectory(this).toStdWString();
+    m_creatingEnvironment = true;
+    const HRESULT result = createEnvironment(nullptr, dataPath.c_str(), nullptr,
+                                             new EnvironmentHandler(this, m_loadGeneration));
+    if (FAILED(result)) {
+        m_creatingEnvironment = false;
+        emit loadFailed(QStringLiteral("WebView2 运行环境创建失败。"));
+    }
+}
+
+bool WebWallpaperView::hasPendingNavigation() const
+{
+    return !m_pendingPath.isEmpty() || m_pendingUrl.isValid();
+}
+
+void WebWallpaperView::createController()
+{
+    if (!m_environment || m_creatingController || !hasPendingNavigation()) return;
+    m_creatingController = true;
+    m_controllerGeneration = m_loadGeneration;
+    const HRESULT result = m_environment->CreateCoreWebView2Controller(
+        reinterpret_cast<HWND>(winId()), new ControllerHandler(this, m_controllerGeneration));
+    if (FAILED(result)) {
+        m_creatingController = false;
+        emit loadFailed(QStringLiteral("WebView2 控制器创建失败（0x%1）。")
+                            .arg(static_cast<quint32>(result), 8, 16, QLatin1Char('0')));
+    }
+}
+
+void WebWallpaperView::environmentCompleted(HRESULT result, ICoreWebView2Environment *environment, quint64 generation)
+{
+    if (generation != m_loadGeneration) {
+        m_creatingEnvironment = false;
+        if (SUCCEEDED(result) && environment) {
+            environment->AddRef();
+            if (m_environment) m_environment->Release();
+            m_environment = environment;
+            if (hasPendingNavigation() && !m_webView) createController();
+        } else if (hasPendingNavigation() && !m_webView) {
+            createEnvironment();
+        }
+        return;
+    }
+    m_creatingEnvironment = false;
+    if (FAILED(result) || !environment) {
+        emit loadFailed(QStringLiteral("WebView2 运行环境不可用（0x%1）。").arg(static_cast<quint32>(result), 8, 16, QLatin1Char('0')));
+        return;
+    }
+
+    environment->AddRef();
+    if (m_environment) m_environment->Release();
+    m_environment = environment;
+    Q_UNUSED(generation)
+    createController();
+}
+
+void WebWallpaperView::controllerCompleted(HRESULT result, ICoreWebView2Controller *controller, quint64 generation)
+{
+    if (generation != m_loadGeneration) {
+        if (m_environment && !m_webView && hasPendingNavigation() &&
+            (!m_creatingController || m_controllerGeneration != m_loadGeneration)) {
+            createController();
+        }
+        return;
+    }
+    m_creatingController = false;
+    if (FAILED(result) || !controller) {
+        emit loadFailed(QStringLiteral("WebView2 控制器不可用（0x%1）。").arg(static_cast<quint32>(result), 8, 16, QLatin1Char('0')));
+        return;
+    }
+
+    controller->AddRef();
+    m_controller = controller;
+    if (FAILED(m_controller->get_CoreWebView2(&m_webView)) || !m_webView) {
+        emit loadFailed(QStringLiteral("WebView2 页面创建失败。"));
+        return;
+    }
+
+    ICoreWebView2Settings *settings = nullptr;
+    if (SUCCEEDED(m_webView->get_Settings(&settings)) && settings) {
+        settings->put_AreDefaultContextMenusEnabled(FALSE);
+        settings->put_IsStatusBarEnabled(FALSE);
+        settings->put_IsZoomControlEnabled(FALSE);
+        settings->Release();
+    }
+
+    EventRegistrationToken startingToken {};
+    const HRESULT startingResult = m_webView->add_NavigationStarting(
+        new NavigationStartingHandler(this), &startingToken);
+    EventRegistrationToken completedToken {};
+    const HRESULT completedResult = m_webView->add_NavigationCompleted(
+        new NavigationCompletedHandler(this), &completedToken);
+    if (FAILED(startingResult) || FAILED(completedResult)) {
+        const HRESULT eventResult = FAILED(startingResult) ? startingResult : completedResult;
+        emit loadFailed(QStringLiteral("WebView2 导航事件设置失败（0x%1）。").arg(static_cast<quint32>(eventResult), 8, 16, QLatin1Char('0')));
+        return;
+    }
+
+    updateBounds();
+    m_controller->put_IsVisible(m_paused ? FALSE : TRUE);
+    navigatePendingUrl();
+}
+
+void WebWallpaperView::updateBounds()
+{
+    if (!m_controller) return;
+    // Qt owns the native host window's parent, position, and visibility.
+    // WebView2 only needs the client rectangle inside that host. Moving the
+    // host here with SetWindowPos can detach it from Qt's layout and leaves
+    // every remote page outside the visible dialog.
+    const qreal scale = devicePixelRatioF();
+    RECT bounds {
+        0,
+        0,
+        qRound(width() * scale),
+        qRound(height() * scale)
+    };
+    if (bounds.right <= 0 || bounds.bottom <= 0) return;
+    m_controller->put_Bounds(bounds);
+}
+
+void WebWallpaperView::navigatePendingUrl()
+{
+    if (!m_webView || !hasPendingNavigation()) return;
+    if (m_remoteMode) {
+        show();
+        raise();
+        updateBounds();
+        m_activeNavigationId = 0;
+        const HRESULT result = m_webView->Navigate(m_pendingUrl.toString().toStdWString().c_str());
+        if (FAILED(result)) emit loadFailed(QStringLiteral("Remote market navigation failed."));
+        return;
+    }
+    const QFileInfo entry(m_pendingPath);
+    QString folder = entry.absolutePath();
+    QDir projectRoot(folder);
+    while (!projectRoot.isRoot() && !QFileInfo::exists(projectRoot.filePath(QStringLiteral("project.json")))) {
+        if (!projectRoot.cdUp()) break;
+    }
+    if (QFileInfo::exists(projectRoot.filePath(QStringLiteral("project.json")))) folder = projectRoot.absolutePath();
+    if (!ensureLocalServer(folder)) return;
+    m_modelResolution = selectModelResolution(folder);
+    if (m_controller) {
+        m_controller->put_IsVisible(m_paused ? FALSE : TRUE);
+        updateBounds();
+    }
+    show();
+    raise();
+    QString relativeEntry = QDir(folder).relativeFilePath(entry.absoluteFilePath());
+    relativeEntry.replace('\\', '/');
+    const std::wstring url = QStringLiteral("http://127.0.0.1:%1/%2")
+                                  .arg(m_localServer->serverPort())
+                                  .arg(QUrl::toPercentEncoding(relativeEntry, QByteArrayLiteral("/")))
+                                  .toStdWString();
+    m_expectedNavigationUrl = QString::fromStdWString(url);
+    const HRESULT result = m_webView->Navigate(url.c_str());
+    if (FAILED(result)) {
+        m_expectedNavigationUrl.clear();
+        emit loadFailed(QStringLiteral("网页壁纸导航无法启动（0x%1）。")
+                            .arg(static_cast<quint32>(result), 8, 16, QLatin1Char('0')));
+        return;
+    }
+    const quint64 generation = m_loadGeneration;
+    QTimer::singleShot(8000, this, [this, generation] {
+        if (generation != m_loadGeneration || !hasPendingNavigation()
+            || m_readyGeneration == generation) return;
+        if (m_navigationRetries < 2) {
+            ++m_navigationRetries;
+            navigatePendingUrl();
+        } else {
+            emit loadFailed(QStringLiteral("网页壁纸加载未完成。"));
+        }
+    });
+}
+
+void WebWallpaperView::navigationStarting(quint64 navigationId, const QString &uri)
+{
+    if (m_remoteMode) {
+        emit urlChanged(QUrl(uri));
+        m_activeNavigationId = navigationId;
+        return;
+    }
+    if (m_pendingPath.isEmpty() || m_expectedNavigationUrl.isEmpty()
+        || uri.compare(m_expectedNavigationUrl, Qt::CaseInsensitive) != 0) return;
+    m_activeNavigationId = navigationId;
+    m_expectedNavigationUrl.clear();
+}
+
+void WebWallpaperView::navigationCompleted(bool succeeded, int errorStatus, quint64 navigationId)
+{
+    if (m_remoteMode) {
+        if (m_activeNavigationId == 0 || navigationId != m_activeNavigationId) return;
+        if (!succeeded) {
+            emit loadFailed(QStringLiteral("Remote page failed to load (WebView2 %1).")
+                                .arg(errorStatus));
+            return;
+        }
+        m_readyGeneration = m_loadGeneration;
+        emit loadReady();
+        return;
+    }
+    if (m_pendingPath.isEmpty() || m_activeNavigationId == 0 || navigationId != m_activeNavigationId) return;
+    if (!succeeded) {
+        if (m_navigationRetries < 2 && m_webView && !m_pendingPath.isEmpty()) {
+            ++m_navigationRetries;
+            const quint64 generation = m_loadGeneration;
+            QTimer::singleShot(250, this, [this, generation] {
+                if (generation == m_loadGeneration && m_webView) navigatePendingUrl();
+            });
+            return;
+        }
+        emit loadFailed(QStringLiteral("网页壁纸导航失败（WebView2 状态码 %1）。").arg(errorStatus));
+        return;
+    }
+    m_navigationRetries = 0;
+    m_readyGeneration = m_loadGeneration;
+    applyProjectProperties();
+    emit loadReady();
+    const quint64 generation = m_loadGeneration;
+    QTimer::singleShot(150, this, [this, generation] {
+        if (generation != m_loadGeneration || !m_webView) return;
+        m_webView->ExecuteScript(
+            L"window.dispatchEvent(new Event('resize'));",
+            new ScriptCompletedHandler());
+    });
+}
+
+#else
+
+WebWallpaperView::WebWallpaperView(QWidget *parent) : QWidget(parent) {}
+
+#endif

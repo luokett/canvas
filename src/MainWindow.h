@@ -1,0 +1,122 @@
+#pragma once
+
+#include "DesktopHost.h"
+#include "WallpaperLibrary.h"
+#include "update/UpdateChecker.h"
+
+#include <QByteArray>
+#include <QMainWindow>
+
+class QListWidget;
+class QLabel;
+class QCloseEvent;
+class QComboBox;
+class QEvent;
+class QFrame;
+class QLineEdit;
+class QMoveEvent;
+class QProgressBar;
+class QPushButton;
+class QSystemTrayIcon;
+class QDoubleSpinBox;
+class QSlider;
+class QShowEvent;
+class QToolButton;
+class QTimer;
+class QWidget;
+class WallpaperPlayer;
+class CanvasAdjustOverlay;
+class WorkshopDownloadService;
+class WorkshopMarketDialog;
+
+namespace RoseUi {
+class Backdrop;
+}
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    MainWindow();
+    ~MainWindow() override;
+    void importAndApplyPath(const QString &path);
+
+protected:
+    bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
+    void showEvent(QShowEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+    void moveEvent(QMoveEvent *event) override;
+
+private slots:
+    void onUpdateAvailable(const UpdateInfo &info);
+    void onUpdateUnavailable();
+    void onUpdateCheckFailed(const QString &error);
+    void checkForUpdates();
+    void importWallpaper();
+    void importFile();
+    void importFolder();
+    void importWorkshop();
+    void removeSelected();
+    void selectWallpaper();
+    void applySelected();
+    void stopWallpaper();
+    void refreshLibrary();
+    void showControlWindow();
+    void createDesktopShortcut();
+    void quitApplication();
+    void showSupportDialog();
+
+private:
+    void importSinglePath(const QString &path);
+    const WallpaperItem *selectedItem() const;
+    void updateDetails(const WallpaperItem *item);
+    void updatePresentationControls(const WallpaperItem *item);
+    void savePresentation();
+    void saveRenderPreferences();
+    void saveWebAudio();
+    void setupTrayIcon();
+    void updateLibraryFilter();
+    void updateDesktopLoading(bool active, const QString &message);
+    void updateDesktopOcclusion();
+
+    WallpaperLibrary m_library;
+    DesktopHost m_desktopHost;
+    RoseUi::Backdrop *m_roseBackdrop = nullptr;
+    QTimer *m_moveResumeTimer = nullptr;
+    WallpaperPlayer *m_previewPlayer = nullptr;
+    WallpaperPlayer *m_desktopPlayer = nullptr;
+    QSystemTrayIcon *m_trayIcon = nullptr;
+    QListWidget *m_libraryList = nullptr;
+    QLineEdit *m_librarySearch = nullptr;
+    QLabel *m_libraryCount = nullptr;
+    QLabel *m_statusLabel = nullptr;
+    QLabel *m_titleLabel = nullptr;
+    QLabel *m_infoLabel = nullptr;
+    QFrame *m_loadingPanel = nullptr;
+    QLabel *m_loadingLabel = nullptr;
+    QProgressBar *m_loadingProgress = nullptr;
+    QWidget *m_previewSurface = nullptr;
+    QWidget *m_renderPanel = nullptr;
+    QComboBox *m_qualityControl = nullptr;
+    QComboBox *m_frameRateControl = nullptr;
+    QWidget *m_presentationPanel = nullptr;
+    QDoubleSpinBox *m_speedControl = nullptr;
+    QPushButton *m_resetPresentationButton = nullptr;
+    QWidget *m_webAudioPanel = nullptr;
+    QSlider *m_webAudioSlider = nullptr;
+    QToolButton *m_webMuteButton = nullptr;
+    CanvasAdjustOverlay *m_canvasOverlay = nullptr;
+    WorkshopDownloadService *m_workshopDownloader = nullptr;
+    WorkshopMarketDialog *m_workshopMarket = nullptr;
+    UpdateChecker *m_updateChecker = nullptr;
+    QTimer *m_occlusionTimer = nullptr;
+    QTimer *m_trayRetryTimer = nullptr;
+    bool m_occlusionCandidate = false;
+    bool m_occlusionState = false;
+    int m_occlusionCandidateTicks = 0;
+    bool m_updatingPresentation = false;
+    bool m_trayReady = false;
+    bool m_quitting = false;
+    // 手动点「检查更新」时才弹结果提示，启动时的静默检查不打扰用户。
+    bool m_manualUpdateCheck = false;
+};

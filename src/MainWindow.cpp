@@ -1,0 +1,1882 @@
+#include "MainWindow.h"
+
+#include "WallpaperImporter.h"
+#include "WallpaperPlayer.h"
+#include "RoseUi.h"
+#include "WorkshopDownloadService.h"
+#include "WorkshopMarketDialog.h"
+#include "update/UpdateChecker.h"
+#include "update/UpdateDialog.h"
+
+#include <QApplication>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFont>
+#include <QFontDatabase>
+#include <QHBoxLayout>
+#include <QImage>
+#include <QIcon>
+#include <QImageReader>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
+#include <QPushButton>
+#include <QSettings> 
+#include <QSplitter>
+#include <QDoubleSpinBox>
+#include <QFrame>
+#include <QMouseEvent>
+#include <QMoveEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPaintEvent>
+#include <QPixmap>
+#include <QProgressBar>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QSlider>
+#include <QShowEvent>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QSignalBlocker>
+#include <QStackedLayout>
+#include <QStyle>
+#include <QSystemTrayIcon>
+#include <QTimer>
+#include <QVector>
+#include <QVBoxLayout>
+#include <QToolButton>
+#include <QStyledItemDelegate>
+#include <QStyleOptionViewItem>
+
+#include <functional>
+#include <climits>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <dwmapi.h>
+#include <shobjidl.h>
+#endif
+
+
+namespace {
+#ifdef Q_OS_WIN
+constexpr wchar_t kAutoStartValueName[] = L"DesktopCanvas";
+
+bool setAutoStartEnabled(bool enabled)
+{
+    QSettings runSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                          QSettings::NativeFormat);
+    if (!enabled) {
+        runSettings.remove(QString::fromWCharArray(kAutoStartValueName));
+        return true;
+    }
+
+    const QString executable = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+    if (executable.isEmpty()) return false;
+    runSettings.setValue(QString::fromWCharArray(kAutoStartValueName),
+                         QStringLiteral("\"%1\"").arg(executable));
+    runSettings.sync();
+    return runSettings.status() == QSettings::NoError;
+}
+
+bool autoStartEnabled()
+{
+    QSettings runSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                          QSettings::NativeFormat);
+    return runSettings.contains(QString::fromWCharArray(kAutoStartValueName));
+}
+#endif
+
+QString importFilter()
+{
+    return QStringLiteral(
+        "壁纸来源 (*.json *.pkg *.html *.htm *.mp4 *.webm *.mkv *.avi *.mov *.m4v *.png *.jpg *.jpeg *.bmp *.webp);;"
+        "Wallpaper Engine 项目 (project.json);;"
+        "场景包 (*.pkg);;"
+        "视频 (*.mp4 *.webm *.mkv *.avi *.mov *.m4v);;"
+        "图片 (*.png *.jpg *.jpeg *.bmp *.webp);;"
+        "网页入口 (*.html *.htm);;"  
+        "所有文件 (*.*)");
+}
+
+qreal defaultWebAudioVolume(const WallpaperItem &item)
+{
+    const QJsonObject properties = item.project.value(QStringLiteral("general")).toObject()
+        .value(QStringLiteral("properties")).toObject();
+    const QJsonValue value = properties.value(QStringLiteral("bgmvolume"))
+        .toObject().value(QStringLiteral("value"));
+    return value.isDouble() ? qBound<qreal>(0.0, value.toDouble() / 100.0, 1.0) : 1.0;
+}
+
+QString croppedStaticImagePath(const WallpaperItem &item, const QSize &outputSize)
+{
+    if (item.entryPath.isEmpty() || outputSize.isEmpty()) return {};
+
+    QImageReader reader(item.entryPath);
+    reader.setAutoTransform(true);
+    const QImage source = reader.read();
+    if (source.isNull()) return {};
+
+    const QByteArray identity = QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
+        .arg(item.entryPath).arg(QFileInfo(item.entryPath).lastModified().toMSecsSinceEpoch())
+        .arg(outputSize.width()).arg(outputSize.height())
+        .arg(item.scale, 0, 'f', 6).arg(item.offsetX, 0, 'f', 6).arg(item.offsetY, 0, 'f', 6)
+        .toUtf8();
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+        + QStringLiteral("/static-wallpapers");
+    if (!QDir().mkpath(directory)) return {};
+    const QString path = directory + QStringLiteral("/")
+        + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex())
+        + QStringLiteral(".png");
+    if (QFileInfo::exists(path) && QFileInfo(path).size() > 0) return path;
+
+    const QSize base = source.size().scaled(outputSize, Qt::KeepAspectRatioByExpanding);
+    const qreal scale = qMax<qreal>(1.0, item.scale);
+    const qreal overflowX = qMax<qreal>(0.0, base.width() * scale - outputSize.width());
+    const qreal overflowY = qMax<qreal>(0.0, base.height() * scale - outputSize.height());
+    const qreal targetX = -overflowX / 2.0 + overflowX * item.offsetX / 200.0;
+    const qreal targetY = -overflowY / 2.0 + overflowY * item.offsetY / 200.0;
+    const qreal sourceScale = static_cast<qreal>(base.width()) / source.width();
+    const QRectF sourceRect(
+        -targetX / scale / sourceScale,
+        -targetY / scale / sourceScale,
+        outputSize.width() / scale / sourceScale,
+        outputSize.height() / scale / sourceScale);
+    const QRect crop = sourceRect.toAlignedRect().intersected(source.rect());
+    if (crop.isEmpty()) return {};
+
+    const QImage result = source.copy(crop).scaled(outputSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return result.save(path, "PNG") ? path : QString();
+}
+
+QIcon thumbnailForItem(const WallpaperItem &item)
+{
+    QString path = item.previewPath;
+    if (path.isEmpty() && item.kind == WallpaperKind::Image) path = item.entryPath;
+    if (path.isEmpty() || !QFileInfo::exists(path)) return {};
+
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    reader.setScaledSize(QSize(112, 70));
+    const QImage image = reader.read();
+    if (image.isNull()) return {};
+
+    QPixmap tile(QSize(92, 58));
+    tile.fill(QColor(QStringLiteral("#0a0d0f")));
+    QPainter painter(&tile);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    const QPixmap pixmap = QPixmap::fromImage(image).scaled(
+        tile.size(), Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    painter.drawPixmap((tile.width() - pixmap.width()) / 2,
+                       (tile.height() - pixmap.height()) / 2, pixmap);
+    return QIcon(tile);
+}
+
+QString customBrandFontFamily()
+{
+    const QStringList candidates = {
+        QCoreApplication::applicationDirPath() + QStringLiteral("/fonts/DesktopCanvasBrand.ttf"),
+        QStringLiteral("D:/VSCODE/字魂荧智 W5.ttf")
+    };
+    for (const QString &path : candidates) {
+        if (!QFileInfo::exists(path)) continue;
+        const int fontId = QFontDatabase::addApplicationFont(path);
+        if (fontId < 0) continue;
+        const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+        if (!families.isEmpty()) return families.first();
+    }
+    return {};
+}
+
+} // namespace
+
+class WallpaperListDelegate final : public QStyledItemDelegate {
+public:
+    explicit WallpaperListDelegate(QObject *parent = nullptr)
+        : QStyledItemDelegate(parent) {}
+
+    QSize sizeHint(const QStyleOptionViewItem &option,
+                   const QModelIndex &index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(76);
+        return size;
+    }
+
+    void paint(QPainter *painter,
+               const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+
+        const QRect card = option.rect.adjusted(3, 3, -3, -3);
+        const bool selected = option.state & QStyle::State_Selected;
+        const bool hovered = option.state & QStyle::State_MouseOver;
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(selected ? QColor(195, 111, 139, 150)
+                                   : hovered ? QColor(195, 111, 139, 58)
+                                              : QColor(17, 30, 48, 150));
+        painter->drawRoundedRect(card, 8, 8);
+
+        if (selected) {
+            painter->setBrush(QColor(245, 220, 226, 245));
+            painter->drawRoundedRect(QRect(card.left(), card.top() + 12, 3, card.height() - 24), 1.5, 1.5);
+        }
+
+        const QRect imageRect(card.left() + 10, card.top() + 9, 92, 58);
+        painter->save();
+        QPainterPath imagePath;
+        imagePath.addRoundedRect(QRectF(imageRect), 6, 6);
+        painter->setClipPath(imagePath);
+        const QPixmap thumbnail = index.data(Qt::DecorationRole).value<QIcon>().pixmap(
+            imageRect.size(), QIcon::Normal, QIcon::Off);
+        if (!thumbnail.isNull()) {
+            painter->drawPixmap(imageRect, thumbnail);
+        } else {
+            painter->fillRect(imageRect, QColor(17, 30, 48, 235));
+        }
+        painter->restore();
+
+        const QStringList lines = index.data(Qt::DisplayRole).toString().split(QLatin1Char('\n'));
+        const QString title = lines.value(0);
+        const QString kind = lines.value(1);
+        const QRect textRect(imageRect.right() + 12, card.top() + 12,
+                             card.right() - imageRect.right() - 22, card.height() - 20);
+
+        QFont titleFont = option.font;
+        titleFont.setPointSizeF(qMax<qreal>(10.5, option.font.pointSizeF() + 0.5));
+        titleFont.setWeight(QFont::DemiBold);
+        painter->setFont(titleFont);
+        painter->setPen(selected ? QColor(QStringLiteral("#111e30"))
+                                 : QColor(QStringLiteral("#f5dce2")));
+        painter->drawText(textRect.adjusted(0, 0, 0, -20),
+                          Qt::AlignLeft | Qt::AlignTop | Qt::TextSingleLine,
+                          painter->fontMetrics().elidedText(title, Qt::ElideRight, textRect.width()));
+
+        QFont kindFont = option.font;
+        kindFont.setPointSizeF(qMax<qreal>(9.5, option.font.pointSizeF()));
+        painter->setFont(kindFont);
+        painter->setPen(selected ? QColor(QStringLiteral("#111e30"))
+                                 : QColor(QStringLiteral("#9aa4b0")));
+        painter->drawText(textRect.adjusted(0, 28, 0, 0),
+                          Qt::AlignLeft | Qt::AlignTop | Qt::TextSingleLine, kind);
+        painter->restore();
+    }
+};
+
+class FixedAspectContainer final : public QWidget {
+public:
+    FixedAspectContainer(QWidget *parent, qreal aspect)
+        : QWidget(parent), m_aspect(qMax<qreal>(0.1, aspect))
+    {
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        setAttribute(Qt::WA_TranslucentBackground);
+    }
+
+    void setContent(QWidget *content)
+    {
+        m_content = content;
+        if (m_content) {
+            m_content->setParent(this);
+            m_content->show();
+            updateContentGeometry();
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        updateContentGeometry();
+    }
+
+private:
+    void updateContentGeometry()
+    {
+        if (!m_content) return;
+        const QSize available = size();
+        int width = available.width();
+        int height = qRound(width / m_aspect);
+        if (height > available.height()) {
+            height = available.height();
+            width = qRound(height * m_aspect);
+        }
+        m_content->setGeometry((available.width() - width) / 2,
+                               (available.height() - height) / 2,
+                               qMax(0, width), qMax(0, height));
+    }
+
+    QWidget *m_content = nullptr;
+    qreal m_aspect = 16.0 / 9.0;
+};
+
+class CanvasAdjustOverlay final : public QWidget {
+public:
+    explicit CanvasAdjustOverlay(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setMouseTracking(true);
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_StyledBackground, false);
+        setAutoFillBackground(false);
+        setAttribute(Qt::WA_TransparentForMouseEvents, false);
+    }
+
+    void setDisplayAspect(qreal aspect)
+    {
+        if (aspect > 0.1) m_displayAspect = aspect;
+        update();
+    }
+
+    void setSourceAspect(qreal aspect)
+    {
+        if (aspect > 0.1) m_sourceAspect = aspect;
+        update();
+    }
+
+    void setPresentation(qreal scale, qreal offsetX, qreal offsetY)
+    {
+        m_scale = qBound<qreal>(1.0, scale, 8.0);
+        m_offsetX = offsetX;
+        m_offsetY = offsetY;
+        const QRectF viewport = canvasRect();
+        if (!viewport.isEmpty()) {
+            const QRectF frame = frameFromPresentation(viewport);
+            m_selection = normalizedFrame(frame, viewport);
+            m_hasSelection = true;
+        }
+        update();
+    }
+
+    qreal scale() const { return m_scale; }
+    qreal offsetX() const { return m_offsetX; }
+    qreal offsetY() const { return m_offsetY; }
+    std::function<void()> changed;
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        const QRectF viewport = canvasRect();
+        if (!m_hasSelection && !viewport.isEmpty()) {
+            m_selection = normalizedFrame(frameFromPresentation(viewport), viewport);
+            m_hasSelection = true;
+        }
+        update();
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        if (!m_enabled) return;
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+
+        const QRectF frame = cropFrame();
+
+        // Keep the preview completely visible. The frame is guidance only; it
+        // must not create a dark rectangle over the wallpaper.
+        QPen shadowPen(QColor(17, 30, 48, 225));
+        shadowPen.setWidth(5);
+        painter.setPen(shadowPen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(frame);
+
+        QPen pen(QColor(195, 111, 139, 255));
+        pen.setWidth(2);
+        painter.setPen(pen);
+        painter.drawRect(frame);
+
+        painter.setPen(QPen(QColor(17, 30, 48, 245), 1));
+        painter.setBrush(QColor(227, 160, 179, 255));
+        const QVector<QPointF> points = handles(frame);
+        for (int index = 0; index < points.size(); ++index) {
+            const bool corner = (index % 2) == 0;
+            painter.drawEllipse(points.at(index), corner ? 5.5 : 4.5, corner ? 5.5 : 4.5);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (!m_enabled || event->button() != Qt::LeftButton) {
+            event->ignore();
+            return;
+        }
+
+        const QRectF viewport = canvasRect();
+        const QRectF frame = cropFrame();
+        const QPointF position = event->position();
+        if (!viewport.contains(position)) {
+            event->ignore();
+            return;
+        }
+
+        m_start = position;
+        m_startFrame = frame;
+        m_resizeHandle = handleAt(position);
+        const bool frameFillsViewport = frame.width() >= viewport.width() - 2.0 &&
+            frame.height() >= viewport.height() - 2.0;
+        m_dragMode = m_resizeHandle >= 0 ? DragMode::Resize
+            : (!frameFillsViewport && frame.contains(position) ? DragMode::Move : DragMode::Create);
+        m_dragChanged = false;
+        grabMouse();
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (!m_enabled) return;
+        if (!(event->buttons() & Qt::LeftButton) || m_dragMode == DragMode::None) {
+            updateCursor(event->position());
+            return;
+        }
+
+        if (QLineF(event->position(), m_start).length() < 3.0) return;
+        const QRectF frame = m_dragMode == DragMode::Create
+            ? frameFromAnchor(m_start, event->position())
+            : m_dragMode == DragMode::Move
+                ? frameFromMove(m_startFrame, event->position() - m_start)
+                : frameFromHandle(m_startFrame, m_resizeHandle, event->position());
+        const QRectF previous = cropFrame();
+        setSelectionFrame(frame);
+        m_dragChanged = m_dragChanged || !sameFrame(previous, cropFrame());
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && m_dragMode != DragMode::None) {
+            const bool commit = m_dragChanged;
+            if (commit) commitSelection();
+            m_dragMode = DragMode::None;
+            m_resizeHandle = -1;
+            m_dragChanged = false;
+            releaseMouse();
+            updateCursor(event->position());
+            if (commit && changed) changed();
+            event->accept();
+            return;
+        }
+        event->ignore();
+    }
+
+private:
+    enum class DragMode { None, Create, Move, Resize };
+
+    QRectF canvasRect() const
+    {
+        // The selection must use the complete preview image area. An inset
+        // here makes it impossible to crop exactly to any image edge.
+        const QRectF bounds = rect();
+        return bounds;
+    }
+
+    QRectF cropFrame() const
+    {
+        const QRectF viewport = canvasRect();
+        return selectionFrame(viewport);
+    }
+
+    QRectF frameFromPresentation(const QRectF &viewport) const
+    {
+        const qreal scale = qBound<qreal>(1.0, m_scale, 8.0);
+        const qreal width = viewport.width() / scale;
+        const qreal height = viewport.height() / scale;
+        const qreal baseWidth = m_sourceAspect > m_displayAspect
+            ? viewport.height() * m_sourceAspect : viewport.width();
+        const qreal baseHeight = m_sourceAspect > m_displayAspect
+            ? viewport.height() : viewport.width() / m_sourceAspect;
+        const qreal baseLeft = (viewport.width() - baseWidth) / 2.0;
+        const qreal baseTop = (viewport.height() - baseHeight) / 2.0;
+        const qreal overflowX = baseWidth - width;
+        const qreal overflowY = baseHeight - height;
+        // The frame is the visible part of the transformed image. A positive
+        // presentation offset moves the image right/down, so the visible
+        // frame moves left/up by the same amount.
+        const QRectF frame(baseLeft + overflowX * (100.0 - m_offsetX) / 200.0,
+                           baseTop + overflowY * (100.0 - m_offsetY) / 200.0,
+                           width, height);
+        return frame.intersected(viewport);
+    }
+
+    QRectF selectionFrame(const QRectF &viewport) const
+    {
+        if (!m_hasSelection || m_selection.width() <= 0.0 || m_selection.height() <= 0.0) {
+            return frameFromPresentation(viewport);
+        }
+        return {viewport.left() + m_selection.left() * viewport.width(),
+                viewport.top() + m_selection.top() * viewport.height(),
+                m_selection.width() * viewport.width(),
+                m_selection.height() * viewport.height()};
+    }
+
+    static QRectF normalizedFrame(const QRectF &frame, const QRectF &viewport)
+    {
+        const qreal left = (frame.left() - viewport.left()) / viewport.width();
+        const qreal top = (frame.top() - viewport.top()) / viewport.height();
+        const qreal width = frame.width() / viewport.width();
+        const qreal height = frame.height() / viewport.height();
+        const qreal epsilon = 0.0001;
+        if (qAbs(left) < epsilon && qAbs(top) < epsilon
+            && qAbs(width - 1.0) < epsilon && qAbs(height - 1.0) < epsilon) {
+            return {0.0, 0.0, 1.0, 1.0};
+        }
+        return {qBound<qreal>(0.0, left, 1.0), qBound<qreal>(0.0, top, 1.0),
+                qBound<qreal>(0.0, width, 1.0), qBound<qreal>(0.0, height, 1.0)};
+    }
+
+    static QVector<QPointF> handles(const QRectF &frame)
+    {
+        const qreal centerX = frame.center().x();
+        const qreal centerY = frame.center().y();
+        return {
+            frame.topLeft(), {centerX, frame.top()}, frame.topRight(),
+            {frame.right(), centerY}, frame.bottomRight(), {centerX, frame.bottom()},
+            frame.bottomLeft(), {frame.left(), centerY}
+        };
+    }
+
+    static bool sameFrame(const QRectF &left, const QRectF &right)
+    {
+        return qAbs(left.left() - right.left()) < 0.01 &&
+            qAbs(left.top() - right.top()) < 0.01 &&
+            qAbs(left.width() - right.width()) < 0.01 &&
+            qAbs(left.height() - right.height()) < 0.01;
+    }
+
+    int handleAt(const QPointF &position) const
+    {
+        const QVector<QPointF> points = handles(cropFrame());
+        for (int index = 0; index < points.size(); ++index) {
+            if (QLineF(points.at(index), position).length() <= 18.0) return index;
+        }
+        return -1;
+    }
+
+    QRectF frameFromAnchor(const QPointF &anchor, const QPointF &position) const
+    {
+        const qreal dx = position.x() - anchor.x();
+        const qreal dy = position.y() - anchor.y();
+        const qreal directionX = dx >= 0.0 ? 1.0 : -1.0;
+        const qreal directionY = dy >= 0.0 ? 1.0 : -1.0;
+        const qreal maximum = maximumFrameWidth(anchor, directionX, directionY);
+        const qreal minimum = minimumFrameWidth(maximum);
+        const qreal requested = qMax(qAbs(dx), qAbs(dy) * m_displayAspect);
+        const qreal width = qBound(minimum, requested, maximum);
+        const qreal height = width / m_displayAspect;
+        const qreal left = directionX > 0.0 ? anchor.x() : anchor.x() - width;
+        const qreal top = directionY > 0.0 ? anchor.y() : anchor.y() - height;
+        return {left, top, width, height};
+    }
+
+    QRectF frameFromHandle(const QRectF &startFrame, int handle, const QPointF &position) const
+    {
+        if (handle == 1 || handle == 5) {
+            const qreal directionY = handle == 1 ? -1.0 : 1.0;
+            const qreal anchorY = handle == 1 ? startFrame.bottom() : startFrame.top();
+            const qreal verticalLimit = directionY > 0.0
+                ? canvasRect().bottom() - anchorY : anchorY - canvasRect().top();
+            const qreal horizontalLimit = 2.0 * qMin(startFrame.center().x() - canvasRect().left(),
+                                                     canvasRect().right() - startFrame.center().x());
+            const qreal maximumHeight = qMin(verticalLimit, horizontalLimit / m_displayAspect);
+            const qreal height = qBound(minimumFrameWidth(maximumHeight * m_displayAspect)
+                                           / m_displayAspect,
+                                       qAbs(position.y() - anchorY), maximumHeight);
+            const qreal width = height * m_displayAspect;
+            return {startFrame.center().x() - width / 2.0,
+                    directionY > 0.0 ? anchorY : anchorY - height, width, height};
+        }
+
+        if (handle == 3 || handle == 7) {
+            const qreal directionX = handle == 3 ? 1.0 : -1.0;
+            const qreal anchorX = handle == 3 ? startFrame.left() : startFrame.right();
+            const qreal horizontalLimit = directionX > 0.0
+                ? canvasRect().right() - anchorX : anchorX - canvasRect().left();
+            const qreal verticalLimit = 2.0 * qMin(startFrame.center().y() - canvasRect().top(),
+                                                   canvasRect().bottom() - startFrame.center().y());
+            const qreal maximumWidth = qMin(horizontalLimit, verticalLimit * m_displayAspect);
+            const qreal width = qBound(minimumFrameWidth(maximumWidth),
+                                       qAbs(position.x() - anchorX), maximumWidth);
+            const qreal height = width / m_displayAspect;
+            return {directionX > 0.0 ? anchorX : anchorX - width,
+                    startFrame.center().y() - height / 2.0, width, height};
+        }
+
+        const int corner = handle == 0 ? 0
+            : handle == 2 ? 1
+            : handle == 6 ? 2
+                          : 3;
+        const QPointF anchor = corner == 0 ? startFrame.bottomRight()
+            : corner == 1 ? startFrame.bottomLeft()
+            : corner == 2 ? startFrame.topRight()
+                          : startFrame.topLeft();
+        const qreal directionX = corner == 0 || corner == 2 ? -1.0 : 1.0;
+        const qreal directionY = corner == 0 || corner == 1 ? -1.0 : 1.0;
+        const qreal maximum = maximumFrameWidth(anchor, directionX, directionY);
+        const qreal minimum = minimumFrameWidth(maximum);
+        const qreal horizontalExtent = qMax<qreal>(0.0, directionX * (position.x() - anchor.x()));
+        const qreal verticalExtent = qMax<qreal>(0.0, directionY * (position.y() - anchor.y()));
+        const qreal requested = qMax(horizontalExtent, verticalExtent * m_displayAspect);
+        const qreal width = qBound(minimum, requested, maximum);
+        const qreal height = width / m_displayAspect;
+        return {directionX > 0.0 ? anchor.x() : anchor.x() - width,
+                directionY > 0.0 ? anchor.y() : anchor.y() - height, width, height};
+    }
+
+    qreal maximumFrameWidth(const QPointF &anchor, qreal directionX, qreal directionY) const
+    {
+        const QRectF viewport = canvasRect();
+        const qreal horizontal = directionX > 0.0 ? viewport.right() - anchor.x() : anchor.x() - viewport.left();
+        const qreal vertical = directionY > 0.0 ? viewport.bottom() - anchor.y() : anchor.y() - viewport.top();
+        return qMax<qreal>(1.0, qMin(horizontal, vertical * m_displayAspect));
+    }
+
+    qreal minimumFrameWidth(qreal maximum) const
+    {
+        return qMin(maximum, 48.0);
+    }
+
+    QRectF frameFromMove(const QRectF &startFrame, const QPointF &delta) const
+    {
+        const QRectF viewport = canvasRect();
+        const qreal left = qBound(viewport.left(), startFrame.left() + delta.x(),
+                                  viewport.right() - startFrame.width());
+        const qreal top = qBound(viewport.top(), startFrame.top() + delta.y(),
+                                 viewport.bottom() - startFrame.height());
+        return {left, top, startFrame.width(), startFrame.height()};
+    }
+
+    void setSelectionFrame(const QRectF &candidate)
+    {
+        const QRectF viewport = canvasRect();
+        if (viewport.isEmpty() || candidate.isEmpty()) return;
+        const qreal maximumWidth = viewport.width();
+        const qreal minimumWidth = qMin(maximumWidth, 48.0);
+        const qreal width = qBound(minimumWidth, candidate.width(), maximumWidth);
+        const qreal height = width / m_displayAspect;
+        const qreal left = qBound(viewport.left(), candidate.left(), viewport.right() - width);
+        const qreal top = qBound(viewport.top(), candidate.top(), viewport.bottom() - height);
+        m_selection = normalizedFrame({left, top, width, height}, viewport);
+        m_hasSelection = true;
+    }
+
+    void commitSelection()
+    {
+        const QRectF viewport = canvasRect();
+        const QRectF frame = selectionFrame(viewport);
+        if (viewport.isEmpty() || frame.isEmpty()) return;
+        const bool fullSelection = frame.left() <= viewport.left() + 0.5
+            && frame.top() <= viewport.top() + 0.5
+            && frame.right() >= viewport.right() - 0.5
+            && frame.bottom() >= viewport.bottom() - 0.5;
+        if (fullSelection) {
+            m_selection = {0.0, 0.0, 1.0, 1.0};
+            m_scale = 1.0;
+            m_offsetX = 0.0;
+            m_offsetY = 0.0;
+            return;
+        }
+        m_scale = qBound<qreal>(1.0, viewport.width() / frame.width(), 8.0);
+        const qreal overflowX = viewport.width() - frame.width();
+        const qreal overflowY = viewport.height() - frame.height();
+        m_offsetX = overflowX > 0.0
+            ? 100.0 - (frame.left() - viewport.left()) * 200.0 / overflowX
+            : 0.0;
+        m_offsetY = overflowY > 0.0
+            ? 100.0 - (frame.top() - viewport.top()) * 200.0 / overflowY
+            : 0.0;
+    }
+
+    void updateCursor(const QPointF &position)
+    {
+        if (!m_enabled || !canvasRect().contains(position)) {
+            unsetCursor();
+            return;
+        }
+        const int handle = handleAt(position);
+        if (handle == 0 || handle == 4) setCursor(Qt::SizeFDiagCursor);
+        else if (handle == 2 || handle == 6) setCursor(Qt::SizeBDiagCursor);
+        else if (handle == 1 || handle == 5) setCursor(Qt::SizeVerCursor);
+        else if (handle == 3 || handle == 7) setCursor(Qt::SizeHorCursor);
+        else if (cropFrame().contains(position)) setCursor(Qt::SizeAllCursor);
+        else setCursor(Qt::CrossCursor);
+    }
+
+public:
+    void setEnabledForItem(bool enabled) { m_enabled = enabled; setVisible(enabled); }
+
+private:
+    qreal m_displayAspect = 16.0 / 9.0;
+    qreal m_sourceAspect = 16.0 / 9.0;
+    bool m_enabled = false;
+    DragMode m_dragMode = DragMode::None;
+    int m_resizeHandle = -1;
+    bool m_dragChanged = false;
+    bool m_hasSelection = false;
+    qreal m_scale = 1.0, m_offsetX = 0.0, m_offsetY = 0.0;
+    QPointF m_start;
+    QRectF m_startFrame;
+    QRectF m_selection{0.0, 0.0, 1.0, 1.0};
+};
+
+
+
+MainWindow::MainWindow()
+{
+    setWindowIcon(QApplication::windowIcon());
+    const QString customFont = customBrandFontFamily();
+    setWindowTitle(QStringLiteral("桌面画布"));
+    setMinimumSize(1120, 720);
+    const QScreen *primaryScreen = QGuiApplication::primaryScreen();
+    QSize availableSize = primaryScreen
+        ? primaryScreen->availableGeometry().size()
+        : QSize(1380, 900);
+    if (primaryScreen) {
+        const qreal deviceScale = qMax<qreal>(1.0, primaryScreen->devicePixelRatio());
+        availableSize = QSize(qRound(availableSize.width() / deviceScale),
+                              qRound(availableSize.height() / deviceScale));
+    }
+    resize(qBound(760, qMin(1380, availableSize.width() - 24), 1380),
+           qBound(420, qMin(900, availableSize.height() - 24), 900));
+    move(0, 0);
+    setStyleSheet(RoseUi::styleSheet());
+    auto *central = new RoseUi::Backdrop(this);
+    m_roseBackdrop = static_cast<RoseUi::Backdrop *>(central);
+    m_moveResumeTimer = new QTimer(this);
+    m_moveResumeTimer->setSingleShot(true);
+    m_moveResumeTimer->setInterval(180);
+    connect(m_moveResumeTimer, &QTimer::timeout, this, [this] {
+        if (m_roseBackdrop) m_roseBackdrop->setAnimating(true);
+    });
+    central->setObjectName(QStringLiteral("centralWorkspace"));
+    auto *root = new QVBoxLayout(central);
+    root->setContentsMargins(14, 8, 14, 8);
+    root->setSpacing(6);
+
+    auto *headerPanel = new RoseUi::Panel(central);
+    headerPanel->setObjectName(QStringLiteral("headerPanel"));
+    headerPanel->setProperty("roseTitle", "CLASSIFIED");
+    headerPanel->setFixedHeight(84);
+    auto *header = new QHBoxLayout(headerPanel);
+    header->setContentsMargins(16, 16, 16, 8);
+    header->setSpacing(12);
+    auto *brandMark = new QLabel(central);
+    brandMark->setObjectName(QStringLiteral("brandMark"));
+    brandMark->setFixedSize(40, 40);
+    brandMark->setAlignment(Qt::AlignCenter);
+    brandMark->setPixmap(QApplication::windowIcon().pixmap(QSize(32, 32)));
+    header->addWidget(brandMark);
+    auto *brand = new QVBoxLayout;
+    brand->setSpacing(1);
+    auto *brandKicker = new QLabel(QStringLiteral("动态壁纸工作台"), central);
+    brandKicker->setObjectName(QStringLiteral("brandKicker"));
+    auto *brandTitle = new QLabel(QStringLiteral("桌面画布"), central);
+    brandTitle->setObjectName(QStringLiteral("brandTitle"));
+    if (!customFont.isEmpty()) {
+        QFont brandFont(customFont);
+        brandFont.setPixelSize(21);
+        brandFont.setWeight(QFont::Bold);
+        brandTitle->setFont(brandFont);
+    }
+    brand->addWidget(brandKicker);
+    brand->addWidget(brandTitle);
+    header->addLayout(brand);
+    header->addStretch();
+    auto *settingsButton = new RoseUi::Button(QString(), central);
+    settingsButton->setObjectName(QStringLiteral("settingsAction"));
+    settingsButton->setIcon(RoseUi::settingsIcon(22));
+    settingsButton->setIconSize(QSize(22, 22));
+    settingsButton->setFixedSize(38, 38);
+    settingsButton->setToolTip(QStringLiteral("壁纸与应用设置"));
+    auto *settingsMenu = new QMenu(settingsButton);
+    auto *autoStartAction = settingsMenu->addAction(QStringLiteral("开机启动"));
+    autoStartAction->setCheckable(true);
+#ifdef Q_OS_WIN
+    autoStartAction->setChecked(autoStartEnabled());
+#else
+    autoStartAction->setEnabled(false);
+#endif
+    settingsMenu->addSeparator();
+    auto *shortcutAction = settingsMenu->addAction(QStringLiteral("创建桌面快捷方式"));
+    settingsMenu->addSeparator();
+    auto *checkUpdateAction = settingsMenu->addAction(QStringLiteral("检查更新"));
+    auto *versionAction = settingsMenu->addAction(
+        QStringLiteral("当前版本 %1").arg(UpdateChecker::currentVersion()));
+    versionAction->setEnabled(false);
+    // Pop the menu manually so the icon button keeps a clean comic look instead
+    // of QPushButton painting a dropdown indicator on top of it.
+    connect(settingsButton, &QPushButton::clicked, this, [settingsButton, settingsMenu] {
+        settingsMenu->exec(settingsButton->mapToGlobal(QPoint(0, settingsButton->height() + 2)));
+    });
+    header->addWidget(settingsButton, 0, Qt::AlignVCenter);
+    auto *supportButton = new RoseUi::Button(QStringLiteral("赞助支持"), central);
+    supportButton->setObjectName(QStringLiteral("supportAction"));
+    supportButton->setProperty("role", "secondary");
+    supportButton->setToolTip(QStringLiteral("支持桌面画布项目"));
+    header->addWidget(supportButton, 0, Qt::AlignVCenter);
+    root->addWidget(headerPanel);
+
+    
+    auto *toolbarPanel = new RoseUi::Panel(central);
+    toolbarPanel->setObjectName(QStringLiteral("toolbarPanel"));
+    toolbarPanel->setFixedHeight(80);
+    auto *toolbarStack = new QVBoxLayout(toolbarPanel);
+    toolbarStack->setContentsMargins(16, 2, 16, 10);
+    toolbarStack->setSpacing(1);
+    auto *libraryToggle = new QToolButton(toolbarPanel);
+    libraryToggle->setText(QStringLiteral("‹"));
+    libraryToggle->setFixedSize(30, 30);
+    libraryToggle->setToolTip(QStringLiteral("收起壁纸库"));
+    auto *actionTitle = new RoseUi::GraffitiTitle(QStringLiteral("ACTION"), toolbarPanel);
+    toolbarStack->addWidget(actionTitle, 0, Qt::AlignLeft);
+    auto *toolbarRow = new QWidget(toolbarPanel);
+    toolbarRow->setObjectName(QStringLiteral("actionRow"));
+    toolbarRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *toolbar = new QHBoxLayout(toolbarRow);
+    toolbar->setContentsMargins(0, 0, 0, 0);
+    toolbar->setSpacing(8);
+    toolbar->addWidget(libraryToggle, 0, Qt::AlignVCenter);
+    auto *importButton = new RoseUi::Button(QStringLiteral("导入壁纸"), toolbarPanel);
+    importButton->setObjectName(QStringLiteral("primaryAction"));
+    importButton->setProperty("role", "primary");
+    auto *importMenu = new QMenu(importButton);
+    auto *importFolderAction = importMenu->addAction(QStringLiteral("导入文件夹"));
+    auto *importFileAction = importMenu->addAction(QStringLiteral("导入文件"));
+    importMenu->addAction(QStringLiteral("壁纸来源中心"));
+    importButton->setMenu(importMenu);
+    auto *marketButton = new RoseUi::Button(QStringLiteral("壁纸来源"), toolbarPanel);
+    marketButton->setObjectName(QStringLiteral("sourceAction"));
+    marketButton->setProperty("role", "source");
+    marketButton->setToolTip(QStringLiteral("浏览壁纸网站并下载导入"));
+
+    auto *removeButton = new RoseUi::Button(QStringLiteral("删除"), toolbarPanel);
+    removeButton->setObjectName(QStringLiteral("dangerAction"));
+    removeButton->setProperty("role", "danger");
+    removeButton->setToolTip(QStringLiteral("从壁纸库移除选中项目"));
+    auto *applyButton = new RoseUi::Button(QStringLiteral("设为壁纸"), toolbarPanel);
+    applyButton->setObjectName(QStringLiteral("primaryAction"));
+    applyButton->setProperty("role", "primary");
+    applyButton->setToolTip(QStringLiteral("将选中的壁纸应用到桌面"));
+    auto *stopButton = new RoseUi::Button(QStringLiteral("停止壁纸"), toolbarPanel);
+    stopButton->setToolTip(QStringLiteral("停止当前桌面壁纸"));
+    // Keep every action at its natural width so the labels never elide, and pin
+    // the whole row to the left instead of squeezing the buttons into the panel.
+    const auto placeAction = [toolbar](RoseUi::Button *button) {
+        button->setFixedHeight(32);
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        toolbar->addWidget(button, 0, Qt::AlignVCenter);
+    };
+    placeAction(importButton);
+    placeAction(marketButton);
+    placeAction(removeButton);
+    placeAction(stopButton);
+    placeAction(applyButton);
+    // Absorb the remaining width so the actions stay packed against the left
+    // edge instead of having the extra space spread between them.
+    toolbar->addStretch(1);
+    toolbarStack->addWidget(toolbarRow, 1);
+    root->addWidget(toolbarPanel);
+
+    auto *splitter = new QSplitter(Qt::Horizontal, central);
+    splitter->setHandleWidth(8);
+    auto *libraryPanel = new RoseUi::Panel(splitter);
+    libraryPanel->setObjectName(QStringLiteral("libraryPanel"));
+    libraryPanel->setMinimumWidth(0);
+    auto *libraryLayout = new QVBoxLayout(libraryPanel);
+    libraryLayout->setContentsMargins(14, 14, 14, 14);
+    libraryLayout->setSpacing(11);
+    auto *libraryHeader = new QHBoxLayout;
+    m_libraryCount = new QLabel(libraryPanel);
+    m_libraryCount->setObjectName(QStringLiteral("mutedLabel"));
+    libraryHeader->addStretch();
+    libraryHeader->addWidget(m_libraryCount);
+    libraryLayout->addLayout(libraryHeader);
+    m_librarySearch = new QLineEdit(libraryPanel);
+    m_librarySearch->setPlaceholderText(QStringLiteral("搜索标题或类型"));
+    m_librarySearch->setClearButtonEnabled(true);
+    libraryLayout->addWidget(m_librarySearch);
+    m_libraryList = new QListWidget(libraryPanel);
+    m_libraryList->setIconSize(QSize(92, 58));
+    m_libraryList->setSpacing(4);
+    m_libraryList->setItemDelegate(new WallpaperListDelegate(m_libraryList));
+    m_libraryList->setUniformItemSizes(true);
+    m_libraryList->setTextElideMode(Qt::ElideRight);
+    libraryLayout->addWidget(m_libraryList, 1);
+
+    auto *right = new QWidget(splitter);
+    auto *rightLayout = new QVBoxLayout(right);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(10);
+
+    auto *workspaceHeaderPanel = new RoseUi::Panel(right);
+    workspaceHeaderPanel->setObjectName(QStringLiteral("workspaceHeader"));
+    workspaceHeaderPanel->setProperty("roseTitle", "LIVE SCENE");
+    workspaceHeaderPanel->setFixedHeight(64);
+    auto *workspaceHeader = new QHBoxLayout(workspaceHeaderPanel);
+    workspaceHeader->setContentsMargins(14, 14, 14, 6);
+    workspaceHeader->setSpacing(10);
+    auto *workspaceIdentity = new QVBoxLayout;
+    workspaceIdentity->setSpacing(1);
+    m_titleLabel = new QLabel(QStringLiteral("未选择壁纸"), right);
+    m_titleLabel->setObjectName(QStringLiteral("wallpaperTitle"));
+    m_infoLabel = new QLabel(QStringLiteral("从左侧壁纸库选择一个项目开始预览"), right);
+    m_infoLabel->setObjectName(QStringLiteral("detailLabel"));
+    m_infoLabel->setWordWrap(true);
+    workspaceIdentity->addWidget(m_titleLabel);
+    workspaceIdentity->addWidget(m_infoLabel);
+    workspaceHeader->addLayout(workspaceIdentity, 1);
+    auto *previewHint = new QLabel(QStringLiteral("预览画面"), right);
+    previewHint->setObjectName(QStringLiteral("sectionHint"));
+    workspaceHeader->addWidget(previewHint, 0, Qt::AlignBottom);
+    rightLayout->addWidget(workspaceHeaderPanel);
+
+    m_loadingPanel = new RoseUi::Panel(right);
+    m_loadingPanel->setObjectName(QStringLiteral("loadingPanel"));
+    auto *loadingLayout = new QHBoxLayout(m_loadingPanel);
+    loadingLayout->setContentsMargins(12, 6, 12, 6);
+    loadingLayout->setSpacing(10);
+    m_loadingLabel = new QLabel(QStringLiteral("正在准备壁纸..."), m_loadingPanel);
+    m_loadingLabel->setObjectName(QStringLiteral("mutedLabel"));
+    m_loadingProgress = new QProgressBar(m_loadingPanel);
+    m_loadingProgress->setRange(0, 0);
+    m_loadingProgress->setTextVisible(false);
+    m_loadingProgress->setFixedHeight(5);
+    loadingLayout->addWidget(m_loadingLabel);
+    loadingLayout->addWidget(m_loadingProgress, 1);
+    m_loadingPanel->hide();
+    rightLayout->addWidget(m_loadingPanel);
+
+    qreal previewAspect = 16.0 / 9.0;
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+        const QRect screenGeometry = screen->geometry();
+        if (screenGeometry.width() > 0 && screenGeometry.height() > 0) {
+            previewAspect = static_cast<qreal>(screenGeometry.width()) / screenGeometry.height();
+        }
+    }
+    auto *previewContainer = new FixedAspectContainer(right, previewAspect);
+    right->setMinimumWidth(0);
+    m_previewSurface = new QFrame(previewContainer);
+    m_previewSurface->setObjectName(QStringLiteral("previewSurface"));
+    auto *previewLayout = new QStackedLayout(m_previewSurface);
+    previewLayout->setStackingMode(QStackedLayout::StackAll);
+    previewLayout->setContentsMargins(0, 0, 0, 0);
+    m_previewPlayer = new WallpaperPlayer(m_previewSurface);
+    m_previewPlayer->setMinimumSize(1, 1);
+    m_canvasOverlay = new CanvasAdjustOverlay(m_previewSurface);
+    m_canvasOverlay->setDisplayAspect(previewAspect);
+    previewContainer->setContent(m_previewSurface);
+    previewLayout->addWidget(m_previewPlayer);
+    m_previewPlayer->show();
+    previewLayout->addWidget(m_canvasOverlay);
+    m_canvasOverlay->raise();
+
+    m_renderPanel = new RoseUi::Panel(right);
+    m_renderPanel->setObjectName(QStringLiteral("settingsPanel"));
+    m_renderPanel->setProperty("roseTitle", "RENDER");
+    m_renderPanel->setFixedHeight(80);
+    auto *renderStack = new QVBoxLayout(m_renderPanel);
+    renderStack->setContentsMargins(16, 2, 16, 10);
+    renderStack->setSpacing(1);
+    auto *renderTitle = new RoseUi::GraffitiTitle(QStringLiteral("RENDER"), m_renderPanel);
+    renderStack->addWidget(renderTitle, 0, Qt::AlignLeft);
+    auto *renderRow = new QWidget(m_renderPanel);
+    renderRow->setObjectName(QStringLiteral("controlRow"));
+    renderRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *renderLayout = new QHBoxLayout(renderRow);
+    renderLayout->setContentsMargins(0, 0, 0, 0);
+    renderLayout->setSpacing(8);
+    auto *qualityLabel = new QLabel(QStringLiteral("画质"), m_renderPanel);
+    qualityLabel->setObjectName(QStringLiteral("controlLabel"));
+    renderLayout->addWidget(qualityLabel, 0, Qt::AlignVCenter);
+    m_qualityControl = new QComboBox(m_renderPanel);
+    m_qualityControl->addItem(QStringLiteral("1K"), 1);
+    m_qualityControl->addItem(QStringLiteral("2K"), 2);
+    m_qualityControl->addItem(QStringLiteral("4K"), 4);
+    m_qualityControl->setFixedSize(64, 32);
+    m_qualityControl->setToolTip(QStringLiteral("选择输出画质"));
+    renderLayout->addWidget(m_qualityControl, 0, Qt::AlignVCenter);
+    auto *fpsLabel = new QLabel(QStringLiteral("帧率"), m_renderPanel);
+    fpsLabel->setObjectName(QStringLiteral("controlLabel"));
+    renderLayout->addWidget(fpsLabel, 0, Qt::AlignVCenter);
+    m_frameRateControl = new QComboBox(m_renderPanel);
+    m_frameRateControl->addItem(QStringLiteral("60"), 60);
+    m_frameRateControl->addItem(QStringLiteral("80"), 80);
+    m_frameRateControl->addItem(QStringLiteral("100"), 100);
+    m_frameRateControl->setFixedSize(64, 32);
+    m_frameRateControl->setToolTip(QStringLiteral("选择目标帧率"));
+    renderLayout->addWidget(m_frameRateControl, 0, Qt::AlignVCenter);
+    renderLayout->addStretch(1);
+    const int savedQuality = QSettings().value(QStringLiteral("runtime/outputQualityK"), 2).toInt();
+    const int savedFps = QSettings().value(QStringLiteral("runtime/outputFps"), 60).toInt();
+    m_qualityControl->setCurrentIndex(qMax(0, m_qualityControl->findData(savedQuality)));
+    m_frameRateControl->setCurrentIndex(qMax(0, m_frameRateControl->findData(savedFps)));
+    renderStack->addWidget(renderRow, 1);
+    m_presentationPanel = new RoseUi::Panel(right);
+    m_presentationPanel->setObjectName(QStringLiteral("settingsPanel"));
+    m_presentationPanel->setProperty("roseTitle", "MOTION");
+    m_presentationPanel->setFixedHeight(80);
+    auto *presentationStack = new QVBoxLayout(m_presentationPanel);
+    presentationStack->setContentsMargins(16, 2, 16, 10);
+    presentationStack->setSpacing(1);
+    auto *presentationTitle = new RoseUi::GraffitiTitle(QStringLiteral("MOTION"), m_presentationPanel);
+    presentationStack->addWidget(presentationTitle, 0, Qt::AlignLeft);
+    auto *presentationRow = new QWidget(m_presentationPanel);
+    presentationRow->setObjectName(QStringLiteral("controlRow"));
+    presentationRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    auto *presentationLayout = new QHBoxLayout(presentationRow);
+    presentationLayout->setContentsMargins(0, 0, 0, 0);
+    presentationLayout->setSpacing(8);
+    auto *speedLabel = new QLabel(QStringLiteral("视频速度"), m_presentationPanel);
+    speedLabel->setObjectName(QStringLiteral("controlLabel"));
+    m_speedControl = new QDoubleSpinBox(m_presentationPanel);
+    m_speedControl->setRange(0.25, 3.0);
+    m_speedControl->setSingleStep(0.05);
+    m_speedControl->setSuffix(QStringLiteral(" x"));
+    m_speedControl->setFixedSize(88, 32);
+    m_resetPresentationButton = new RoseUi::Button(QStringLiteral("重置"), m_presentationPanel);
+    m_resetPresentationButton->setObjectName(QStringLiteral("resetPresentationButton"));
+    m_resetPresentationButton->setProperty("role", "secondary");
+    m_resetPresentationButton->setFixedSize(56, 32);
+    m_resetPresentationButton->setToolTip(QStringLiteral("重置画面位置"));
+    presentationLayout->addWidget(speedLabel, 0, Qt::AlignVCenter);
+    presentationLayout->addWidget(m_speedControl, 0, Qt::AlignVCenter);
+    presentationLayout->addWidget(m_resetPresentationButton, 0, Qt::AlignVCenter);
+    presentationLayout->addStretch(1);
+    presentationStack->addWidget(presentationRow, 1);
+    rightLayout->addWidget(previewContainer, 1);
+    auto *controlRow = new QHBoxLayout;
+    controlRow->setSpacing(10);
+    controlRow->addWidget(m_renderPanel, 1);
+    controlRow->addWidget(m_presentationPanel, 1);
+    rightLayout->addLayout(controlRow);
+
+    m_webAudioPanel = new RoseUi::Panel(right);
+    m_webAudioPanel->setObjectName(QStringLiteral("settingsPanel"));
+    m_webAudioPanel->setProperty("roseTitle", "AUDIO");
+    m_webAudioPanel->setFixedHeight(76);
+    auto *audioStack = new QVBoxLayout(m_webAudioPanel);
+    audioStack->setContentsMargins(16, 2, 16, 6);
+    audioStack->setSpacing(1);
+    auto *audioTitle = new RoseUi::GraffitiTitle(QStringLiteral("AUDIO"), m_webAudioPanel);
+    audioStack->addWidget(audioTitle, 0, Qt::AlignLeft);
+    auto *audioLayout = new QHBoxLayout;
+    audioLayout->setContentsMargins(0, 0, 0, 0);
+    audioLayout->setSpacing(10);
+    m_webAudioSlider = new QSlider(Qt::Horizontal, m_webAudioPanel);
+    m_webAudioSlider->setRange(0, 100);
+    m_webAudioSlider->setSingleStep(5);
+    m_webAudioSlider->setPageStep(10);
+    m_webAudioSlider->setToolTip(QStringLiteral("网页壁纸音量"));
+    audioLayout->addWidget(m_webAudioSlider, 1);
+    m_webMuteButton = new QToolButton(m_webAudioPanel);
+    m_webMuteButton->setCheckable(true);
+    m_webMuteButton->setText(QStringLiteral("静音"));
+    m_webMuteButton->setToolTip(QStringLiteral("静音网页壁纸"));
+    audioLayout->addWidget(m_webMuteButton);
+    audioStack->addLayout(audioLayout);
+    rightLayout->addWidget(m_webAudioPanel);
+
+    auto *inspectorPanel = new RoseUi::Panel(splitter);
+    inspectorPanel->setObjectName(QStringLiteral("inspectorPanel"));
+    inspectorPanel->setProperty("roseTitle", "CONTROL");
+    inspectorPanel->setFixedWidth(196);
+    auto *inspectorLayout = new QVBoxLayout(inspectorPanel);
+    inspectorLayout->setContentsMargins(16, 20, 16, 12);
+    inspectorLayout->setSpacing(8);
+    auto *inspectorTitle = new QLabel(QStringLiteral("检查器"), inspectorPanel);
+    inspectorTitle->setObjectName(QStringLiteral("sectionTitle"));
+    inspectorLayout->addWidget(inspectorTitle);
+    auto *inspectorHint = new QLabel(QStringLiteral("当前场景的外观与应用状态"), inspectorPanel);
+    inspectorHint->setObjectName(QStringLiteral("detailLabel"));
+    inspectorHint->setWordWrap(true);
+    inspectorHint->setMaximumHeight(30);
+    inspectorLayout->addWidget(inspectorHint);
+    auto *themeLabel = new QLabel(QStringLiteral("界面主题"), inspectorPanel);
+    themeLabel->setObjectName(QStringLiteral("panelTitle"));
+    inspectorLayout->addWidget(themeLabel);
+    auto *themeName = new QLabel(QStringLiteral("极地玫瑰"), inspectorPanel);
+    themeName->setObjectName(QStringLiteral("wallpaperTitle"));
+    themeName->setStyleSheet(QStringLiteral("font-size:16px;"));
+    inspectorLayout->addWidget(themeName);
+    auto *inspectorDivider = new QFrame(inspectorPanel);
+    inspectorDivider->setFrameShape(QFrame::HLine);
+    inspectorLayout->addWidget(inspectorDivider);
+    auto *statusTitle = new QLabel(QStringLiteral("场景状态"), inspectorPanel);
+    statusTitle->setObjectName(QStringLiteral("panelTitle"));
+    inspectorLayout->addWidget(statusTitle);
+    auto *inspectorStatus = new QLabel(QStringLiteral("已载入"), inspectorPanel);
+    inspectorStatus->setObjectName(QStringLiteral("detailLabel"));
+    inspectorLayout->addWidget(inspectorStatus);
+    inspectorLayout->addStretch();
+    auto *inspectorAction = new RoseUi::Button(QStringLiteral("应用到桌面"), inspectorPanel);
+    inspectorAction->setProperty("role", "primary");
+    inspectorLayout->addWidget(inspectorAction);
+
+    splitter->addWidget(libraryPanel);
+    splitter->addWidget(right);
+    splitter->addWidget(inspectorPanel);
+    splitter->setChildrenCollapsible(false);
+    splitter->setCollapsible(0, true);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setStretchFactor(2, 0);
+    splitter->setSizes({300, 1, 196});
+    root->addWidget(splitter, 1);
+    setCentralWidget(central);
+    QTimer::singleShot(0, this, [splitter] {
+        constexpr int inspectorWidth = 196;
+        const int libraryWidth = qMin(300, qMax(0, splitter->width() / 4));
+        const int centerWidth = qMax(1, splitter->width() - libraryWidth - inspectorWidth);
+        splitter->setSizes({libraryWidth, centerWidth, inspectorWidth});
+    });
+    statusBar()->setSizeGripEnabled(false);
+    m_statusLabel = new QLabel(QStringLiteral("就绪"), this);
+    m_statusLabel->setObjectName(QStringLiteral("statusText"));
+    statusBar()->addWidget(m_statusLabel);
+    auto *statusHint = new QLabel(QStringLiteral("后台保护已开启  ·  单实例运行"), this);
+    statusHint->setObjectName(QStringLiteral("mutedLabel"));
+    statusBar()->addPermanentWidget(statusHint);
+
+    
+    m_desktopPlayer = new WallpaperPlayer;
+    m_desktopPlayer->setWindowFlags(Qt::FramelessWindowHint | Qt::Tool);
+    m_occlusionTimer = new QTimer(this);
+    m_occlusionTimer->setInterval(250);
+    connect(m_occlusionTimer, &QTimer::timeout, this, &MainWindow::updateDesktopOcclusion);
+    m_occlusionTimer->start();
+    m_workshopDownloader = new WorkshopDownloadService(this);
+    m_workshopMarket = new WorkshopMarketDialog(m_workshopDownloader, this);
+    connect(m_workshopMarket, &WorkshopMarketDialog::wallpaperReady,
+            this, [this](const QString &path) { importSinglePath(path); });
+    connect(m_desktopPlayer, &WallpaperPlayer::loadingChanged, this,
+            &MainWindow::updateDesktopLoading);
+    connect(importButton, &QPushButton::clicked, this, &MainWindow::importWallpaper);
+    connect(importFolderAction, &QAction::triggered, this, &MainWindow::importFolder);
+    connect(importFileAction, &QAction::triggered, this, &MainWindow::importFile);
+    connect(importMenu->actions().last(), &QAction::triggered, this, &MainWindow::importWorkshop);
+    connect(marketButton, &QPushButton::clicked, this, &MainWindow::importWorkshop);
+    connect(removeButton, &QPushButton::clicked, this, &MainWindow::removeSelected);
+    connect(applyButton, &QPushButton::clicked, this, &MainWindow::applySelected);
+    connect(inspectorAction, &QPushButton::clicked, this, &MainWindow::applySelected);
+#ifdef Q_OS_WIN
+    connect(autoStartAction, &QAction::toggled, this, [this, autoStartAction](bool enabled) {
+        if (setAutoStartEnabled(enabled)) return;
+        const QSignalBlocker blocker(autoStartAction);
+        autoStartAction->setChecked(!enabled);
+        RoseUi::showMessage(this, QStringLiteral("设置失败"),
+                            QStringLiteral("无法更新 Windows 开机启动设置。"),
+                            RoseUi::MessageKind::Warning);
+    });
+#endif
+    connect(shortcutAction, &QAction::triggered, this, &MainWindow::createDesktopShortcut);
+    connect(checkUpdateAction, &QAction::triggered, this, &MainWindow::checkForUpdates);
+    connect(libraryToggle, &QToolButton::clicked, this, [splitter, libraryToggle] {
+        const QList<int> currentSizes = splitter->sizes();
+        const int inspectorWidth = qBound(180, currentSizes.value(2, 196), 196);
+        const bool collapse = currentSizes.value(0) > 8;
+        const int libraryWidth = collapse ? 0 : 300;
+        const int centerWidth = qMax(1, splitter->width() - libraryWidth - inspectorWidth);
+        splitter->setSizes({libraryWidth, centerWidth, inspectorWidth});
+        if (collapse) {
+            libraryToggle->setText(QStringLiteral("›"));
+            libraryToggle->setToolTip(QStringLiteral("展开壁纸库"));
+        } else {
+            libraryToggle->setText(QStringLiteral("‹"));
+            libraryToggle->setToolTip(QStringLiteral("收起壁纸库"));
+        }
+    });
+    connect(stopButton, &QPushButton::clicked, this, &MainWindow::stopWallpaper);
+    connect(supportButton, &QPushButton::clicked, this, &MainWindow::showSupportDialog);
+    connect(m_qualityControl, qOverload<int>(&QComboBox::currentIndexChanged), this, &MainWindow::saveRenderPreferences);
+    connect(m_frameRateControl, qOverload<int>(&QComboBox::currentIndexChanged), this, &MainWindow::saveRenderPreferences);
+    connect(m_speedControl, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &MainWindow::savePresentation);
+    connect(m_webAudioSlider, &QSlider::valueChanged, this, &MainWindow::saveWebAudio);
+    connect(m_webMuteButton, &QToolButton::toggled, this, [this] {
+        m_webMuteButton->setText(m_webMuteButton->isChecked()
+            ? QStringLiteral("已静音") : QStringLiteral("静音"));
+        saveWebAudio();
+    });
+    m_canvasOverlay->changed = [this] { savePresentation(); };
+    connect(m_resetPresentationButton, &QPushButton::clicked, this, [this] {
+        m_canvasOverlay->setPresentation(1.0, 0.0, 0.0);
+        m_speedControl->setValue(1.0);
+        savePresentation();
+    });
+    connect(m_libraryList, &QListWidget::currentRowChanged, this, [this] { selectWallpaper(); });
+    connect(m_librarySearch, &QLineEdit::textChanged, this, &MainWindow::updateLibraryFilter);
+    connect(&m_library, &WallpaperLibrary::changed, this, &MainWindow::refreshLibrary);
+
+    setupTrayIcon();
+    refreshLibrary();
+
+
+    QTimer::singleShot(0, this, [this] {
+        const QString activeId = QSettings().value(QStringLiteral("runtime/activeWallpaperId")).toString();
+        for (const WallpaperItem &item : m_library.items()) {
+            if (item.id != activeId) continue;
+            if (item.kind == WallpaperKind::Image) {
+                const bool transformed = !qFuzzyCompare(item.scale, 1.0)
+                    || !qFuzzyIsNull(item.offsetX) || !qFuzzyIsNull(item.offsetY);
+                QString wallpaperPath = item.entryPath;
+                if (transformed) {
+                    const QScreen *screen = QGuiApplication::primaryScreen();
+                    const QSize outputSize = screen ? screen->geometry().size() : QSize();
+                    wallpaperPath = croppedStaticImagePath(item, outputSize);
+                }
+                m_desktopHost.setStaticImage(wallpaperPath);
+                break;
+            }
+            m_desktopHost.rememberSystemWallpaper();
+            if (m_desktopHost.attach(m_desktopPlayer)) {
+                m_desktopPlayer->setNativeVideoHost(m_desktopHost.nativeHost());
+                m_desktopPlayer->setRenderPreferences(m_qualityControl->currentData().toInt(),
+                                                      m_frameRateControl->currentData().toInt());
+                m_desktopPlayer->play(item);
+                if (item.kind == WallpaperKind::Video) m_desktopPlayer->hide();
+            }
+            break;
+        }
+    });
+
+    m_updateChecker = new UpdateChecker(this);
+    connect(m_updateChecker, &UpdateChecker::updateAvailable,
+            this, &MainWindow::onUpdateAvailable);
+    connect(m_updateChecker, &UpdateChecker::noUpdate,
+            this, &MainWindow::onUpdateUnavailable);
+    connect(m_updateChecker, &UpdateChecker::checkFailed,
+            this, &MainWindow::onUpdateCheckFailed);
+    // 启动后静默检查一次：没有更新或检查失败都不打扰用户。
+    QTimer::singleShot(3000, m_updateChecker, &UpdateChecker::check);
+}
+
+MainWindow::~MainWindow()
+{
+    m_desktopPlayer->stop();
+    m_desktopHost.detach();
+    if (QSettings().contains(QStringLiteral("runtime/originalWallpaperPath"))) {
+        m_desktopHost.restoreSystemWallpaper();
+        QSettings().remove(QStringLiteral("runtime/activeWallpaperId"));
+    }
+    delete m_desktopPlayer;
+}
+
+void MainWindow::importAndApplyPath(const QString &path)
+{
+    QString error;
+    const WallpaperItem item = WallpaperImporter::importPath(path, &error);
+    if (item.id.isEmpty()) {
+        RoseUi::showMessage(this, QStringLiteral("导入失败"), error,
+                            RoseUi::MessageKind::Warning);
+        return;
+    }
+
+    m_library.addOrUpdate(item);
+    for (int row = 0; row < m_libraryList->count(); ++row) {
+        if (m_libraryList->item(row)->data(Qt::UserRole).toString() == item.id) {
+            m_libraryList->setCurrentRow(row);
+            applySelected();
+            return;
+        }
+    }
+}
+
+void MainWindow::importWallpaper()
+{
+    importFolder();
+}
+
+void MainWindow::importFolder()
+{
+    const QString path = QFileDialog::getExistingDirectory(this, QStringLiteral("选择壁纸文件夹"));
+    importSinglePath(path);
+}
+
+void MainWindow::importFile()
+{
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("选择壁纸文件"), {}, importFilter());
+    importSinglePath(path);
+}
+
+void MainWindow::importWorkshop()
+{
+    m_workshopMarket->show();
+    m_workshopMarket->raise();
+    m_workshopMarket->activateWindow();
+}
+
+void MainWindow::importSinglePath(const QString &path)
+{
+    if (path.isEmpty()) return;
+
+    QString error;
+    const WallpaperItem item = WallpaperImporter::importPath(path, &error);
+    if (item.id.isEmpty()) {
+        RoseUi::showMessage(this, QStringLiteral("导入失败"), error,
+                            RoseUi::MessageKind::Warning);
+        return;
+    }
+    m_library.addOrUpdate(item);
+}
+
+void MainWindow::removeSelected()
+{
+    const WallpaperItem *item = selectedItem();
+    if (!item) return;
+    if (QSettings().value(QStringLiteral("runtime/activeWallpaperId")).toString() == item->id) stopWallpaper();
+    m_library.remove(item->id);
+}
+
+void MainWindow::selectWallpaper()
+{
+    const WallpaperItem *item = selectedItem();
+    updateDetails(item);
+    if (!item) {
+        m_previewPlayer->stop();
+        return;
+    }
+
+    m_previewPlayer->setRenderPreferences(m_qualityControl->currentData().toInt(),
+                                          m_frameRateControl->currentData().toInt());
+    m_previewPlayer->showSelectionPreview(*item);
+    WallpaperItem original = *item;
+    original.scale = 1.0;
+    original.offsetX = 0.0;
+    original.offsetY = 0.0;
+    m_previewPlayer->setPresentation(original);
+}
+
+void MainWindow::applySelected()
+{
+    const WallpaperItem *item = selectedItem();
+    if (!item) return;
+    const WallpaperItem appliedItem = *item;
+    const bool hasPresentationTransform = !qFuzzyCompare(appliedItem.scale, 1.0)
+        || !qFuzzyIsNull(appliedItem.offsetX) || !qFuzzyIsNull(appliedItem.offsetY);
+
+    if (appliedItem.kind == WallpaperKind::Image) {
+        m_desktopPlayer->stop();
+        m_desktopHost.detach();
+        QString wallpaperPath = appliedItem.entryPath;
+        if (hasPresentationTransform) {
+            const QScreen *screen = QGuiApplication::primaryScreen();
+            const QSize outputSize = screen ? screen->geometry().size() : QSize();
+            wallpaperPath = croppedStaticImagePath(appliedItem, outputSize);
+        }
+        if (wallpaperPath.isEmpty() || !m_desktopHost.setStaticImage(wallpaperPath)) {
+            RoseUi::showMessage(this, QStringLiteral("壁纸设置失败"),
+                                QStringLiteral("Windows 无法将这张图片设置为桌面壁纸。"),
+                                RoseUi::MessageKind::Warning);
+            return;
+        }
+        QSettings().setValue(QStringLiteral("runtime/activeWallpaperId"), appliedItem.id);
+        return;
+    }
+
+    m_desktopPlayer->stop();
+    m_desktopHost.detach();
+    m_desktopHost.rememberSystemWallpaper();
+    if (!m_desktopHost.attach(m_desktopPlayer)) {
+        RoseUi::showMessage(this, QStringLiteral("壁纸设置失败"),
+                            QStringLiteral("没有找到 Windows 桌面宿主窗口。"),
+                            RoseUi::MessageKind::Warning);
+        return;
+    }
+    m_desktopPlayer->setNativeVideoHost(m_desktopHost.nativeHost());
+    m_desktopPlayer->setRenderPreferences(m_qualityControl->currentData().toInt(),
+                                          m_frameRateControl->currentData().toInt());
+    m_desktopPlayer->play(appliedItem);
+    if (appliedItem.kind == WallpaperKind::Video) m_desktopPlayer->hide();
+    else m_desktopPlayer->show();
+    QSettings().setValue(QStringLiteral("runtime/activeWallpaperId"), appliedItem.id);
+}
+
+void MainWindow::stopWallpaper()
+{
+    m_desktopPlayer->stop();
+    m_desktopHost.detach();
+    if (!m_desktopHost.restoreSystemWallpaper()) {
+        RoseUi::showMessage(this, QStringLiteral("壁纸恢复失败"),
+                            QStringLiteral("Windows 无法恢复原来的桌面壁纸。"),
+                            RoseUi::MessageKind::Warning);
+    }
+    QSettings().remove(QStringLiteral("runtime/activeWallpaperId"));
+}
+
+void MainWindow::refreshLibrary()
+{
+    const QString previousId = selectedItem() ? selectedItem()->id : QString();
+    {
+        const QSignalBlocker blocker(m_libraryList);
+        m_libraryList->clear();
+        for (const WallpaperItem &item : m_library.items()) {
+            auto *row = new QListWidgetItem(QStringLiteral("%1\n%2").arg(item.title, wallpaperKindName(item.kind)), m_libraryList);
+            row->setIcon(thumbnailForItem(item));
+            row->setSizeHint(QSize(0, 76));
+            row->setData(Qt::UserRole, item.id);
+        }
+        for (int row = 0; row < m_libraryList->count(); ++row) {
+            if (m_libraryList->item(row)->data(Qt::UserRole).toString() == previousId) {
+                m_libraryList->setCurrentRow(row);
+                break;
+            }
+        }
+        if (m_libraryList->currentRow() < 0 && m_libraryList->count()) m_libraryList->setCurrentRow(0);
+    }
+    updateLibraryFilter();
+    updateDetails(selectedItem());
+    if (const WallpaperItem *current = selectedItem(); current && current->id != previousId) selectWallpaper();
+}
+
+void MainWindow::updateLibraryFilter()
+{
+    if (!m_libraryList || !m_librarySearch) return;
+    const QString query = m_librarySearch->text().trimmed();
+    int visible = 0;
+    for (int row = 0; row < m_libraryList->count(); ++row) {
+        QListWidgetItem *item = m_libraryList->item(row);
+        const bool matches = query.isEmpty() || item->text().contains(query, Qt::CaseInsensitive);
+        item->setHidden(!matches);
+        if (matches) ++visible;
+    }
+
+    if (m_libraryCount) {
+        m_libraryCount->setText(query.isEmpty()
+            ? QStringLiteral("%1 张壁纸").arg(visible)
+            : QStringLiteral("%1 / %2").arg(visible).arg(m_libraryList->count()));
+    }
+
+    const int current = m_libraryList->currentRow();
+    if (current >= 0 && !m_libraryList->item(current)->isHidden()) return;
+    for (int row = 0; row < m_libraryList->count(); ++row) {
+        if (!m_libraryList->item(row)->isHidden()) {
+            m_libraryList->setCurrentRow(row);
+            return;
+        }
+    }
+    m_libraryList->setCurrentRow(-1);
+}
+
+void MainWindow::updateDesktopLoading(bool active, const QString &message)
+{
+    if (!m_loadingPanel) return;
+    if (active && m_loadingLabel) m_loadingLabel->setText(message);
+    m_loadingPanel->setVisible(active);
+    if (m_statusLabel) {
+        m_statusLabel->setText(active ? QStringLiteral("正在准备壁纸...") : QStringLiteral("就绪"));
+    }
+}
+
+void MainWindow::updateDesktopOcclusion()
+{
+    if (!m_desktopPlayer || !m_desktopHost.isAttached()) return;
+    m_desktopHost.syncAttachedGeometry();
+    const bool covered = m_desktopHost.isCovered();
+    if (covered != m_occlusionCandidate) {
+        m_occlusionCandidate = covered;
+        m_occlusionCandidateTicks = 1;
+        return;
+    }
+    if (m_occlusionCandidateTicks < 3) {
+        ++m_occlusionCandidateTicks;
+        return;
+    }
+    if (m_occlusionState == covered) return;
+    m_occlusionState = covered;
+    m_desktopPlayer->setPlaybackPaused(covered);
+    if (m_statusLabel) {
+        m_statusLabel->setText(covered
+            ? QStringLiteral("桌面被遮挡 · 已进入低负载模式")
+            : QStringLiteral("壁纸正在运行"));
+    }
+}
+
+const WallpaperItem *MainWindow::selectedItem() const
+{
+    const auto *row = m_libraryList->currentItem();
+    if (!row) return nullptr;
+    const QString id = row->data(Qt::UserRole).toString();
+    for (const WallpaperItem &item : m_library.items()) {
+        if (item.id == id) return &item;
+    }
+    return nullptr;
+}
+
+void MainWindow::changeEvent(QEvent *event)
+{
+    QMainWindow::changeEvent(event);
+}
+
+void MainWindow::showEvent(QShowEvent *event)
+{
+    QMainWindow::showEvent(event);
+#ifdef Q_OS_WIN
+    const HWND window = reinterpret_cast<HWND>(winId());
+    if (window) {
+        BOOL darkMode = TRUE;
+        DwmSetWindowAttribute(window, 20, &darkMode, sizeof(darkMode));
+        const COLORREF borderColor = RGB(195, 111, 139);
+        DwmSetWindowAttribute(window, 34, &borderColor, sizeof(borderColor));
+    }
+#endif
+}
+
+void MainWindow::moveEvent(QMoveEvent *event)
+{
+    QMainWindow::moveEvent(event);
+    if (!m_roseBackdrop || !m_moveResumeTimer) return;
+    m_roseBackdrop->setAnimating(false);
+    m_moveResumeTimer->start();
+}
+
+bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
+{
+#ifdef Q_OS_WIN
+    Q_UNUSED(eventType);
+    MSG *nativeMessage = static_cast<MSG *>(message);
+    const UINT activateMessage = RegisterWindowMessageW(L"DesktopCanvas.Activate.v1");
+    if (nativeMessage && activateMessage && nativeMessage->message == activateMessage) {
+        showControlWindow();
+        if (result) *result = 0;
+        return true;
+    }
+#else
+    Q_UNUSED(eventType);
+    Q_UNUSED(message);
+    Q_UNUSED(result);
+#endif
+    return QMainWindow::nativeEvent(eventType, message, result);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (m_quitting) {
+        event->accept();
+        return;
+    }
+
+    // Do not leave the application without a visible window when Explorer's
+    // notification area is unavailable. Keep the control window usable.
+    if (!m_trayReady || !m_trayIcon || !m_trayIcon->isVisible()
+        || !QSystemTrayIcon::isSystemTrayAvailable()) {
+        showNormal();
+        raise();
+        activateWindow();
+        event->ignore();
+        return;
+    }
+
+    hide();
+    event->ignore();
+    m_trayIcon->showMessage(QStringLiteral("桌面画布"), QStringLiteral("壁纸仍在后台运行。"));
+}
+
+void MainWindow::showControlWindow()
+{
+    showNormal();
+    raise();
+    activateWindow();
+}
+
+void MainWindow::createDesktopShortcut()
+{
+#ifdef Q_OS_WIN
+    const QString executablePath = QCoreApplication::applicationFilePath();
+    const QString desktopPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+    if (executablePath.isEmpty() || desktopPath.isEmpty()) {
+        RoseUi::showMessage(this, QStringLiteral("创建快捷方式失败"),
+                            QStringLiteral("无法确定程序或桌面路径。"),
+                            RoseUi::MessageKind::Warning);
+        return;
+    }
+
+    const QString shortcutPath = QDir(desktopPath).filePath(QStringLiteral("桌面画布.lnk"));
+    const HRESULT initializeResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool shouldUninitialize = SUCCEEDED(initializeResult);
+    if (FAILED(initializeResult) && initializeResult != RPC_E_CHANGED_MODE) {
+        RoseUi::showMessage(this, QStringLiteral("创建快捷方式失败"),
+                            QStringLiteral("Windows Shell 初始化失败。"),
+                            RoseUi::MessageKind::Warning);
+        return;
+    }
+
+    IShellLinkW *shellLink = nullptr;
+    HRESULT result = CoCreateInstance(CLSID_ShellLink,
+                                       nullptr,
+                                       CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&shellLink));
+    if (SUCCEEDED(result)) {
+        result = shellLink->SetPath(reinterpret_cast<LPCWSTR>(executablePath.utf16()));
+    }
+    if (SUCCEEDED(result)) {
+        const QString workingDirectory = QFileInfo(executablePath).absolutePath();
+        result = shellLink->SetWorkingDirectory(
+            reinterpret_cast<LPCWSTR>(workingDirectory.utf16()));
+    }
+    if (SUCCEEDED(result)) {
+        result = shellLink->SetDescription(L"桌面画布动态壁纸");
+    }
+    if (SUCCEEDED(result)) {
+        result = shellLink->SetIconLocation(
+            reinterpret_cast<LPCWSTR>(executablePath.utf16()), 0);
+    }
+
+    if (SUCCEEDED(result)) {
+        IPersistFile *persistFile = nullptr;
+        result = shellLink->QueryInterface(IID_PPV_ARGS(&persistFile));
+        if (SUCCEEDED(result)) {
+            result = persistFile->Save(
+                reinterpret_cast<LPCWSTR>(shortcutPath.utf16()), TRUE);
+            persistFile->Release();
+        }
+    }
+
+    if (shellLink) shellLink->Release();
+    if (shouldUninitialize) CoUninitialize();
+
+    if (SUCCEEDED(result)) {
+        RoseUi::showMessage(this, QStringLiteral("快捷方式已创建"),
+                            QStringLiteral("桌面快捷方式已创建，可以直接双击启动桌面画布。"));
+    } else {
+        RoseUi::showMessage(this, QStringLiteral("创建快捷方式失败"),
+                            QStringLiteral("Windows 无法写入桌面快捷方式。"),
+                            RoseUi::MessageKind::Warning);
+    }
+#else
+    RoseUi::showMessage(this, QStringLiteral("桌面快捷方式"),
+                        QStringLiteral("当前平台不支持 Windows 桌面快捷方式。"));
+#endif
+}
+
+void MainWindow::showSupportDialog()
+{
+    RoseUi::showMessage(this, QStringLiteral("支持桌面画布"),
+                        QStringLiteral("桌面画布永久免费使用。"));
+}
+
+void MainWindow::quitApplication()
+{
+    m_quitting = true;
+    close();
+    QApplication::quit();
+}
+
+void MainWindow::setupTrayIcon()
+{
+    if (m_trayReady) return;
+
+    const auto retryWhenUnavailable = [this] {
+        if (!m_trayRetryTimer) {
+            m_trayRetryTimer = new QTimer(this);
+            m_trayRetryTimer->setInterval(2000);
+            connect(m_trayRetryTimer, &QTimer::timeout, this, &MainWindow::setupTrayIcon);
+        }
+        if (!m_trayRetryTimer->isActive()) m_trayRetryTimer->start();
+    };
+
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        retryWhenUnavailable();
+        return;
+    }
+
+    const QIcon icon = QApplication::windowIcon();
+    if (icon.isNull()) {
+        retryWhenUnavailable();
+        return;
+    }
+
+    if (!m_trayIcon) m_trayIcon = new QSystemTrayIcon(this);
+    m_trayIcon->setIcon(icon);
+    m_trayIcon->setToolTip(QStringLiteral("Desktop Canvas"));
+    auto *menu = new QMenu(this);
+    auto *showAction = menu->addAction(QStringLiteral("显示控制面板"));
+    auto *shortcutAction = menu->addAction(QStringLiteral("创建桌面快捷方式"));
+    auto *stopAction = menu->addAction(QStringLiteral("停止壁纸"));
+    menu->addSeparator();
+    auto *quitAction = menu->addAction(QStringLiteral("退出程序"));
+    m_trayIcon->setContextMenu(menu);
+
+    connect(showAction, &QAction::triggered, this, &MainWindow::showControlWindow);
+    connect(shortcutAction, &QAction::triggered, this, &MainWindow::createDesktopShortcut);
+    connect(stopAction, &QAction::triggered, this, &MainWindow::stopWallpaper);
+    connect(quitAction, &QAction::triggered, this, &MainWindow::quitApplication);
+    connect(m_trayIcon, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) showControlWindow();
+    });
+    m_trayIcon->show();
+    m_trayReady = m_trayIcon->isVisible();
+    if (!m_trayReady) {
+        m_trayIcon->hide();
+        retryWhenUnavailable();
+    } else if (m_trayRetryTimer) {
+        m_trayRetryTimer->stop();
+    }
+}
+
+void MainWindow::updateDetails(const WallpaperItem *item)
+{
+    if (!item) {
+        m_titleLabel->setText(QStringLiteral("未选择壁纸"));
+        m_infoLabel->setText(QStringLiteral("从左侧壁纸库选择一个项目开始预览"));
+        m_infoLabel->setToolTip(QString());
+        updatePresentationControls(nullptr);
+        return;
+    }
+
+    m_titleLabel->setText(item->title);
+    const QString sourceName = QFileInfo(item->sourcePath).fileName().isEmpty()
+        ? item->sourcePath : QFileInfo(item->sourcePath).fileName();
+    m_infoLabel->setText(QStringLiteral("%1  ·  %2")
+                             .arg(wallpaperKindName(item->kind), sourceName));
+    m_infoLabel->setToolTip(QStringLiteral("来源：%1\n入口：%2")
+                                .arg(item->sourcePath, item->entryPath));
+    updatePresentationControls(item);
+}
+
+void MainWindow::updatePresentationControls(const WallpaperItem *item)
+{
+    const bool supported = item && (item->kind == WallpaperKind::Image || item->kind == WallpaperKind::Video);
+    const bool isWeb = item && item->kind == WallpaperKind::Web;
+    const bool hasRenderPreferences = isWeb || (item && item->kind == WallpaperKind::Video);
+    m_renderPanel->setVisible(hasRenderPreferences);
+    m_presentationPanel->setVisible(supported && item->kind == WallpaperKind::Video);
+    m_webAudioPanel->setVisible(isWeb);
+    m_canvasOverlay->setEnabledForItem(supported);
+    if (supported) m_canvasOverlay->raise();
+    if (isWeb) {
+        m_updatingPresentation = true;
+        const qreal volume = item->webAudioVolume >= 0.0
+            ? item->webAudioVolume : defaultWebAudioVolume(*item);
+        m_webAudioSlider->setValue(qRound(qBound<qreal>(0.0, volume, 1.0) * 100.0));
+        m_webMuteButton->setChecked(item->webAudioMuted);
+        m_webMuteButton->setText(item->webAudioMuted
+            ? QStringLiteral("已静音") : QStringLiteral("静音"));
+        m_updatingPresentation = false;
+    }
+    if (!supported) return;
+    m_updatingPresentation = true;
+    const QString previewPath = item->kind == WallpaperKind::Image
+        ? item->entryPath : item->previewPath;
+    QImageReader reader(previewPath);
+    const QSize sourceSize = reader.size();
+    if (sourceSize.width() > 0 && sourceSize.height() > 0) {
+        m_canvasOverlay->setSourceAspect(static_cast<qreal>(sourceSize.width()) / sourceSize.height());
+    } else {
+        m_canvasOverlay->setSourceAspect(16.0 / 9.0);
+    }
+    m_canvasOverlay->setPresentation(item->scale, item->offsetX, item->offsetY);
+    m_speedControl->setValue(item->playbackRate);
+    m_speedControl->setEnabled(item->kind == WallpaperKind::Video);
+    m_presentationPanel->setVisible(item->kind == WallpaperKind::Video);
+    m_updatingPresentation = false;
+}
+
+void MainWindow::saveRenderPreferences()
+{
+    if (m_updatingPresentation) return;
+    const int qualityK = m_qualityControl->currentData().toInt();
+    const int targetFps = m_frameRateControl->currentData().toInt();
+    QSettings settings;
+    settings.setValue(QStringLiteral("runtime/outputQualityK"), qualityK);
+    settings.setValue(QStringLiteral("runtime/outputFps"), targetFps);
+
+    const WallpaperItem *selected = selectedItem();
+    if (!selected || (selected->kind != WallpaperKind::Video && selected->kind != WallpaperKind::Web)) return;
+
+    WallpaperItem item = *selected;
+    m_previewPlayer->setRenderPreferences(qualityK, targetFps);
+    m_previewPlayer->showSelectionPreview(item);
+
+    if (settings.value(QStringLiteral("runtime/activeWallpaperId")).toString() != item.id) return;
+    m_desktopPlayer->setRenderPreferences(qualityK, targetFps);
+    m_desktopPlayer->play(item);
+    if (item.kind == WallpaperKind::Video) m_desktopPlayer->hide();
+}
+
+void MainWindow::savePresentation()
+{
+    if (m_updatingPresentation) return;
+    const WallpaperItem *selected = selectedItem();
+    if (!selected || (selected->kind != WallpaperKind::Image && selected->kind != WallpaperKind::Video)) return;
+
+    WallpaperItem item = *selected;
+    item.scale = m_canvasOverlay->scale();
+    item.offsetX = m_canvasOverlay->offsetX();
+    item.offsetY = m_canvasOverlay->offsetY();
+    item.playbackRate = item.kind == WallpaperKind::Video ? m_speedControl->value() : 1.0;
+    m_library.updatePresentation(item);
+    WallpaperItem original = item;
+    original.scale = 1.0;
+    original.offsetX = 0.0;
+    original.offsetY = 0.0;
+    m_previewPlayer->setPresentation(original);
+
+    if (QSettings().value(QStringLiteral("runtime/activeWallpaperId")).toString() != item.id) return;
+    if (item.kind == WallpaperKind::Image && !m_desktopHost.isAttached()) {
+        applySelected();
+        return;
+    }
+    m_desktopPlayer->setPresentation(item);
+}
+
+void MainWindow::saveWebAudio()
+{
+    if (m_updatingPresentation) return;
+    const WallpaperItem *selected = selectedItem();
+    if (!selected || selected->kind != WallpaperKind::Web) return;
+
+    WallpaperItem item = *selected;
+    item.webAudioVolume = m_webAudioSlider->value() / 100.0;
+    item.webAudioMuted = m_webMuteButton->isChecked();
+    m_library.updateWebAudio(item);
+    m_previewPlayer->setWebAudio(item.webAudioVolume, item.webAudioMuted);
+    if (QSettings().value(QStringLiteral("runtime/activeWallpaperId")).toString() == item.id) {
+        m_desktopPlayer->setWebAudio(item.webAudioVolume, item.webAudioMuted);
+    }
+}
+
+void MainWindow::checkForUpdates()
+{
+    if (!m_updateChecker) return;
+    m_manualUpdateCheck = true;
+    if (m_statusLabel) m_statusLabel->setText(QStringLiteral("正在检查更新…"));
+    m_updateChecker->check();
+}
+
+void MainWindow::onUpdateAvailable(const UpdateInfo &info)
+{
+    m_manualUpdateCheck = false;
+    if (m_statusLabel)
+        m_statusLabel->setText(QStringLiteral("发现新版本 %1").arg(info.latestVersion));
+
+    auto *dialog = new UpdateDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setInfo(info);
+    dialog->show();
+}
+
+void MainWindow::onUpdateUnavailable()
+{
+    if (!m_manualUpdateCheck) return;
+    m_manualUpdateCheck = false;
+    if (m_statusLabel) m_statusLabel->setText(QStringLiteral("已是最新版本"));
+    RoseUi::showMessage(this, QStringLiteral("检查更新"),
+                        QStringLiteral("当前版本 %1 已是最新。")
+                            .arg(UpdateChecker::currentVersion()));
+}
+
+void MainWindow::onUpdateCheckFailed(const QString &error)
+{
+    if (!m_manualUpdateCheck) return;
+    m_manualUpdateCheck = false;
+    if (m_statusLabel) m_statusLabel->setText(QStringLiteral("检查更新失败"));
+    RoseUi::showMessage(this, QStringLiteral("检查更新"),
+                        QStringLiteral("无法获取更新信息：\n%1").arg(error),
+                        RoseUi::MessageKind::Warning);
+}

@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>icons/desktop-canvas.svg</file>
+    </qresource>
+</RCC>
