@@ -1,4 +1,27 @@
-# Keep the repository limited to the source tree.
+# Keep build output, releases, and local experiments out of the repository.
 *
+!CMakeLists.txt
 !src/
 !src/**
+!tests/
+!tests/**
+!tools/
+!tools/**
+!fonts/
+!fonts/**
+!experiments/
+!experiments/**
+experiments/**/build/
+experiments/**/build/**
+!third_party/
+!third_party/qwindowkit-1.5.0/
+!third_party/qwindowkit-1.5.0/**
+!third_party/webview2-sdk/
+!third_party/webview2-sdk/build/
+!third_party/webview2-sdk/build/native/
+!third_party/webview2-sdk/build/native/include/
+!third_party/webview2-sdk/build/native/include/**
+!third_party/webview2-sdk/runtimes/
+!third_party/webview2-sdk/runtimes/win-x64/
+!third_party/webview2-sdk/runtimes/win-x64/native/
+!third_party/webview2-sdk/runtimes/win-x64/native/WebView2Loader.dll
