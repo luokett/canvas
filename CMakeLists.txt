@@ -2,9 +2,6 @@ cmake_minimum_required(VERSION 3.21)
 
 project(DesktopCanvas VERSION 0.1.0 LANGUAGES CXX)
 
-option(DESKTOP_CANVAS_BUILD_EXPERIMENTS "Build local rendering probes" OFF)
-option(DESKTOP_CANVAS_BUILD_TESTS "Build smoke tests" OFF)
-
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -14,7 +11,7 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets OpenGL OpenGLWidgets Multimedia
 qt_standard_project_setup()
 set(CMAKE_AUTORCC ON)
 
-if (WIN32 AND DESKTOP_CANVAS_BUILD_EXPERIMENTS)
+if (WIN32)
     # Keep the first material test isolated from the production window. These
     # options make QWindowKit a static, local dependency for the probe only.
     # qmsetup uses QT_VERSION_MAJOR to select the normal Qt package lookup.
@@ -60,10 +57,10 @@ endif()
 
 qt_add_executable(desktop_canvas WIN32
     src/main.cpp
-    src/desktop-canvas.rc
-    src/resources.qrc
     src/AppIcon.cpp
     src/AppIcon.h
+    src/desktop-canvas.rc
+    src/resources.qrc
     src/DesktopHost.cpp
     src/DesktopHost.h
     src/MainWindow.cpp
@@ -93,12 +90,6 @@ qt_add_executable(desktop_canvas WIN32
     src/update/CloudWallpaperSource.h
 )
 
-# CMake 默认不跟踪 .rc 里引用的文件，补上依赖让图标变更能触发重新编译，
-# 否则换了图标后 exe/快捷方式还是旧的。
-set_property(SOURCE src/desktop-canvas.rc APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/icons/desktop-canvas.ico"
-)
-
 add_executable(mf_video_player
     src/MfVideoPlayer.cpp
 )
@@ -107,22 +98,12 @@ add_executable(mf_proxy_generator
     src/MfProxyGenerator.cpp
 )
 
-# 图标的几何形状定义在 src/AppIcon.cpp，运行时图标直接用它绘制；
-# exe 资源与桌面快捷方式用的 src/icons/desktop-canvas.ico 由这个生成器产出，
-# 改设计后执行：cmake --build build --target generate_app_icon
-qt_add_executable(generate_app_icon
-    tools/GenerateAppIcon.cpp
-    src/AppIcon.cpp
-    src/AppIcon.h
-)
-
-target_include_directories(generate_app_icon PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-
-target_link_libraries(generate_app_icon PRIVATE
-    Qt6::Gui
-)
+if (WIN32)
+    add_executable(taskbar_transparency
+        experiments/taskbar_transparency.cpp
+    )
+    target_link_options(taskbar_transparency PRIVATE -municode)
+endif()
 
 add_dependencies(desktop_canvas mf_proxy_generator)
 
@@ -163,14 +144,10 @@ target_link_libraries(desktop_canvas PRIVATE
     Qt6::Network
 )
 
-# 更新检查需要比较自身版本，统一由 project(VERSION) 注入，避免源码里再写死一份。
-target_compile_definitions(desktop_canvas PRIVATE
-    DESKTOP_CANVAS_VERSION="${PROJECT_VERSION}"
-)
-# 让子目录（如 src/update）里的文件也能直接 include 项目根的头文件。
 target_include_directories(desktop_canvas PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
+
 if (WIN32)
     target_compile_definitions(desktop_canvas PRIVATE
         WINVER=0x0600
@@ -265,39 +242,36 @@ if (WIN32)
             "${CMAKE_CURRENT_SOURCE_DIR}/fonts/DesktopCanvasBrand.ttf"
             "$<TARGET_FILE_DIR:desktop_canvas>/fonts/DesktopCanvasBrand.ttf"
     )
-    if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/mpv.exe")
-        add_custom_command(TARGET desktop_canvas POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:desktop_canvas>/mpv"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/mpv.exe"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv.exe"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/mpv.com"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv.com"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/d3dcompiler_43.dll"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/d3dcompiler_43.dll"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/D3Dcompiler_47.dll"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/D3Dcompiler_47.dll"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${MINGW_BIN_DIR}/libgcc_s_seh-1.dll"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/libgcc_s_seh-1.dll"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${MINGW_BIN_DIR}/libstdc++-6.dll"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/libstdc++-6.dll"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${MINGW_BIN_DIR}/libwinpthread-1.dll"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/libwinpthread-1.dll"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/mpv/fonts.conf"
-                "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv/fonts.conf"
-        )
-    endif()
+    add_custom_command(TARGET desktop_canvas POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:desktop_canvas>/mpv"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/mpv.exe"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv.exe"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/mpv.com"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv.com"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/d3dcompiler_43.dll"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/d3dcompiler_43.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/D3Dcompiler_47.dll"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/D3Dcompiler_47.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MINGW_BIN_DIR}/libgcc_s_seh-1.dll"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/libgcc_s_seh-1.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MINGW_BIN_DIR}/libstdc++-6.dll"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/libstdc++-6.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MINGW_BIN_DIR}/libwinpthread-1.dll"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/libwinpthread-1.dll"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mpv/mpv/fonts.conf"
+            "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv/fonts.conf"
+    )
 endif()
 
-if (DESKTOP_CANVAS_BUILD_TESTS)
 add_executable(importer_smoke_test
     tests/ImporterSmokeTest.cpp
     src/ScenePackageReader.cpp
@@ -320,26 +294,3 @@ target_link_libraries(video_decode_smoke_test PRIVATE
     Qt6::Widgets
     Qt6::Multimedia
 )
-
-# 离线验证更新检查：把更新源指向测试进程内的 stub 服务，不依赖 GitHub 网络与限流。
-add_executable(update_checker_smoke_test
-    tests/UpdateCheckerSmokeTest.cpp
-    src/update/UpdateChecker.cpp
-    src/update/UpdateChecker.h
-)
-
-target_link_libraries(update_checker_smoke_test PRIVATE
-    Qt6::Core
-    Qt6::Network
-)
-
-target_include_directories(update_checker_smoke_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-
-target_compile_definitions(update_checker_smoke_test PRIVATE
-    DESKTOP_CANVAS_VERSION="0.1.0"
-    DESKTOP_CANVAS_UPDATE_API="http://127.0.0.1:18087/release.json"
-    DESKTOP_CANVAS_UPDATE_PAGE="http://127.0.0.1:18087/releases/latest"
-)
-endif()

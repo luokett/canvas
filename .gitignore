@@ -32,3 +32,9 @@ experiments/**/build/**
 !third_party/mpv/D3Dcompiler_47.dll
 !third_party/mpv/mpv/
 !third_party/mpv/mpv/fonts.conf
+
+# Local build directories and temporary files.
+dist/
+build/
+build-*/
+temp/

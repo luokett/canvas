@@ -528,7 +528,8 @@ GraffitiTitle::GraffitiTitle(const QString &text, QWidget *parent)
     : QWidget(parent), m_text(text)
 {
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    setAttribute(Qt::WA_TranslucentBackground);
+    // No WA_TranslucentBackground: unsupported for child widgets, and a plain
+    // child widget already leaves the pixels behind its plate untouched.
 }
 
 QSize GraffitiTitle::sizeHint() const

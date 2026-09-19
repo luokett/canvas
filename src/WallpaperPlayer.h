@@ -31,6 +31,9 @@ public:
     qreal webAudioVolume() const;
     bool webAudioMuted() const;
     void setNativeVideoHost(void *window);
+    // Parents the crop overlay to the still image surface so that the frame is
+    // painted in the same window as the picture.
+    void setPreviewOverlay(QWidget *overlay);
     void setPlaybackPaused(bool paused);
     void stop();
     const WallpaperItem &currentItem() const;

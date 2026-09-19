@@ -165,7 +165,11 @@ QString webViewDataDirectory(const QWidget *view)
 
 WebWallpaperView::WebWallpaperView(QWidget *parent) : QWidget(parent)
 {
-    setAttribute(Qt::WA_NativeWindow);
+    // Deliberately no WA_NativeWindow here. WebView2 needs a native window only
+    // while a page is loaded; createController() asks for winId() and Qt then
+    // creates the handle on demand. Making this view native up front also made
+    // every ancestor native, and separate native windows inside the preview
+    // area get filled with stale copies of the picture instead of showing it.
     setAttribute(Qt::WA_OpaquePaintEvent);
     setStyleSheet(QStringLiteral("background: #050505;"));
 }

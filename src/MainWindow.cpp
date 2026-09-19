@@ -19,6 +19,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QImage>
 #include <QIcon>
 #include <QImageReader>
@@ -278,7 +279,11 @@ public:
         : QWidget(parent), m_aspect(qMax<qreal>(0.1, aspect))
     {
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        setAttribute(Qt::WA_TranslucentBackground);
+        // No WA_TranslucentBackground here. It is unsupported for child widgets:
+        // on Windows Qt fills such a window with a screen copy of whatever was
+        // under it and never refreshes it, which showed up as a second, smaller
+        // copy of the preview. A plain child widget already lets its parents'
+        // painting (the rose backdrop) show through.
     }
 
     void setContent(QWidget *content)
@@ -323,7 +328,11 @@ public:
     explicit CanvasAdjustOverlay(QWidget *parent = nullptr) : QWidget(parent)
     {
         setMouseTracking(true);
-        setAttribute(Qt::WA_TranslucentBackground);
+        // No WA_TranslucentBackground here: it is unsupported for child widgets
+        // and turns the overlay into a native window that keeps stale copies of
+        // the preview picture instead of showing it through. The overlay is
+        // parented to the player's image surface, so simply not painting the
+        // background is enough to stay transparent over the picture.
         setAttribute(Qt::WA_NoSystemBackground);
         setAttribute(Qt::WA_StyledBackground, false);
         setAutoFillBackground(false);
@@ -932,9 +941,9 @@ MainWindow::MainWindow()
     workspaceIdentity->addWidget(m_titleLabel);
     workspaceIdentity->addWidget(m_infoLabel);
     workspaceHeader->addLayout(workspaceIdentity, 1);
-    auto *previewHint = new QLabel(QStringLiteral("预览画面"), right);
-    previewHint->setObjectName(QStringLiteral("sectionHint"));
-    workspaceHeader->addWidget(previewHint, 0, Qt::AlignBottom);
+    //auto *previewHint = new QLabel(QStringLiteral("预览画面"), right);
+    //previewHint->setObjectName(QStringLiteral("sectionHint"));
+    //workspaceHeader->addWidget(previewHint, 0, Qt::AlignBottom);
     rightLayout->addWidget(workspaceHeaderPanel);
 
     m_loadingPanel = new RoseUi::Panel(right);
@@ -964,18 +973,19 @@ MainWindow::MainWindow()
     right->setMinimumWidth(0);
     m_previewSurface = new QFrame(previewContainer);
     m_previewSurface->setObjectName(QStringLiteral("previewSurface"));
-    auto *previewLayout = new QStackedLayout(m_previewSurface);
-    previewLayout->setStackingMode(QStackedLayout::StackAll);
+    // Only the player takes part in the layout; the overlay is parented to the
+    // player's image surface by setPreviewOverlay() so both share one window.
+    auto *previewLayout = new QGridLayout(m_previewSurface);
     previewLayout->setContentsMargins(0, 0, 0, 0);
+    previewLayout->setSpacing(0);
     m_previewPlayer = new WallpaperPlayer(m_previewSurface);
     m_previewPlayer->setMinimumSize(1, 1);
     m_canvasOverlay = new CanvasAdjustOverlay(m_previewSurface);
     m_canvasOverlay->setDisplayAspect(previewAspect);
     previewContainer->setContent(m_previewSurface);
-    previewLayout->addWidget(m_previewPlayer);
+    previewLayout->addWidget(m_previewPlayer, 0, 0);
     m_previewPlayer->show();
-    previewLayout->addWidget(m_canvasOverlay);
-    m_canvasOverlay->raise();
+    m_previewPlayer->setPreviewOverlay(m_canvasOverlay);
 
     m_renderPanel = new RoseUi::Panel(right);
     m_renderPanel->setObjectName(QStringLiteral("settingsPanel"));

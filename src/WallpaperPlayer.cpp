@@ -207,7 +207,6 @@ class TransformVideoView final : public QWidget {
 public:
     explicit TransformVideoView(QWidget *parent = nullptr) : QWidget(parent) {
         setAttribute(Qt::WA_OpaquePaintEvent);
-        setAttribute(Qt::WA_NativeWindow);
     }
     bool setFrame(const QVideoFrame &frame) { const QImage image = frame.toImage(); if (image.isNull()) return false; m_frame = image; update(); return true; }
     void clear() { m_frame = {}; update(); }
@@ -229,6 +228,11 @@ WallpaperPlayer::WallpaperPlayer(QWidget *parent) : QWidget(parent)
     layout->setContentsMargins(0, 0, 0, 0);
 
     m_imageView = new TransformImageView(this);
+    // The crop overlay paints into this surface. As a sibling of the player it
+    // would become a native window above the picture, and Windows cannot make a
+    // native child window translucent, so it keeps a stale copy of the picture.
+    auto *imageHost = new QVBoxLayout(m_imageView);
+    imageHost->setContentsMargins(0, 0, 0, 0);
 
     m_videoView = new TransformVideoView(this);
     // The native fallback view is not part of the stacked layout. Keep it
@@ -239,9 +243,6 @@ WallpaperPlayer::WallpaperPlayer(QWidget *parent) : QWidget(parent)
     m_webView = new WebWallpaperView(this);
 
     m_loadingView = new QWidget(this);
-    // WebView2 and the native video player are child HWNDs; keep the loading
-    // surface native so it can reliably sit above them during preparation.
-    m_loadingView->setAttribute(Qt::WA_NativeWindow);
     m_loadingView->setAutoFillBackground(true);
     m_loadingView->setStyleSheet(QStringLiteral("background: #050505; color: #d0d7de;"));
     auto *loadingLayout = new QVBoxLayout(m_loadingView);
@@ -371,9 +372,16 @@ void WallpaperPlayer::showLoading(const QString &message)
     if (!m_loadingView) return;
     m_loadingLabel->setText(message);
     m_loadingView->setGeometry(rect());
+    // Only a native loading surface can cover the native child windows of the
+    // desktop video player or of WebView2. Preview surfaces keep it a plain Qt
+    // widget so that the still image, the overlay and the loading view share
+    // one window; separate native windows get filled with stale screen copies.
+    if (m_nativeVideoHost || m_current.kind == WallpaperKind::Web) {
+        m_loadingView->setAttribute(Qt::WA_NativeWindow);
+        syncNativeChildToParent(this, m_loadingView);
+    }
     m_loadingView->show();
     m_loadingView->raise();
-    syncNativeChildToParent(this, m_loadingView);
 }
 
 void WallpaperPlayer::hideLoading()
@@ -413,6 +421,20 @@ void WallpaperPlayer::setPresentation(const WallpaperItem &item)
 void WallpaperPlayer::setNativeVideoHost(void *window)
 {
     m_nativeVideoHost = window;
+    if (m_nativeVideoHost && m_loadingView) {
+        m_loadingView->setAttribute(Qt::WA_NativeWindow);
+    }
+}
+
+void WallpaperPlayer::setPreviewOverlay(QWidget *overlay)
+{
+    if (!overlay || !m_imageView) return;
+    auto *host = qobject_cast<QVBoxLayout *>(m_imageView->layout());
+    if (!host) return;
+    overlay->setParent(m_imageView);
+    host->addWidget(overlay);
+    overlay->show();
+    overlay->raise();
 }
 
 void WallpaperPlayer::setRenderPreferences(int qualityK, int targetFps)
@@ -491,6 +513,11 @@ bool WallpaperPlayer::webAudioMuted() const
 void WallpaperPlayer::showSelectionPreview(const WallpaperItem &item)
 {
     auto *stack = qobject_cast<QStackedLayout *>(layout());
+    // Selection previews use a still image for videos. Keep the native video
+    // path completely inactive so an old child surface cannot appear beside
+    // the single preview surface and overlay.
+    m_renderVideoInRoot = false;
+    m_videoView->hide();
     if (item.kind == WallpaperKind::Web) {
         play(item);
         return;
@@ -536,8 +563,16 @@ void WallpaperPlayer::stop()
     stopMpv();
     m_mediaPlayer->stop();
     m_mediaPlayer->setSource({});
+    // WebView2 is a native child window. Clearing its page does not remove
+    // the native surface from the preview stack, so hide every inactive view
+    // before another wallpaper type is selected.
+    m_imageView->hide();
     m_videoView->clear();
+    m_videoView->hide();
     m_webView->clear();
+    m_webView->hide();
+    m_statusView->hide();
+    if (m_loadingView) m_loadingView->hide();
     m_sourcePixmap = {};
     m_imageView->clear();
 }
@@ -780,6 +815,9 @@ void WallpaperPlayer::stopMpv()
         m_mpvProcess->waitForFinished(250);
     }
 #endif
+    // mpv is embedded with --wid and creates a native child HWND. Killing the
+    // process does not synchronously remove that HWND, so clear it before the
+    // next wallpaper is painted or the old surface can remain visible.
     m_mpvPid = 0;
 }
 
@@ -802,7 +840,9 @@ void WallpaperPlayer::showImage(const QString &path)
 
     m_sourcePixmap = QPixmap::fromImage(image);
     m_imageView->setImage(m_sourcePixmap);
+    m_webView->hide();
     m_videoView->hide();
+    m_statusView->hide();
     if (stack) stack->setCurrentWidget(m_imageView);
     m_imageView->show();
     m_imageView->raise();
@@ -820,7 +860,9 @@ void WallpaperPlayer::resizeEvent(QResizeEvent *event)
     QWidget::resizeEvent(event);
     if (m_loadingView) {
         m_loadingView->setGeometry(rect());
-        syncNativeChildToParent(this, m_loadingView);
+        if (m_nativeVideoHost || m_current.kind == WallpaperKind::Web) {
+            syncNativeChildToParent(this, m_loadingView);
+        }
     }
     if (m_current.kind == WallpaperKind::Image) rescaleImage();
 }
