@@ -7,10 +7,19 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QStringList>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#endif
 
 namespace {
 
@@ -23,6 +32,94 @@ const QStringList kVideoSuffixes = {
     QStringLiteral("mp4"), QStringLiteral("webm"), QStringLiteral("mkv"),
     QStringLiteral("avi"), QStringLiteral("mov"), QStringLiteral("m4v")
 };
+
+#ifdef Q_OS_WIN
+// 普通视频文件没有自带封面，导入时从第一帧抽一张存到缓存目录，
+// 列表左边的小预览窗口才有画面（否则新导入的视频那一格是空的）。
+QString videoThumbnailPath(const QString &id)
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                        + QStringLiteral("/thumbs");
+    QDir().mkpath(dir);
+    return dir + QStringLiteral("/%1.png").arg(id);
+}
+
+// 抽第一帧当封面。已有缓存就直接返回。
+QString makeVideoThumbnail(const QString &videoPath, const QString &id)
+{
+    const QString target = videoThumbnailPath(id);
+    if (QFileInfo::exists(target)) return target;
+    if (!QFileInfo::exists(videoPath)) return QString();
+    if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) return QString();
+
+    QString result;
+    IMFSourceReader *reader = nullptr;
+    IMFMediaType *type = nullptr;
+    IMFSample *sample = nullptr;
+    // 不开视频处理的话，源格式（NV12 之类）不能直接转成 RGB32，
+    // SetCurrentMediaType 会直接失败。
+    IMFAttributes *readerAttributes = nullptr;
+    if (SUCCEEDED(MFCreateAttributes(&readerAttributes, 1)) && readerAttributes) {
+        readerAttributes->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+    }
+    if (SUCCEEDED(MFCreateSourceReaderFromURL(videoPath.toStdWString().c_str(), readerAttributes, &reader)) && reader) {
+        if (SUCCEEDED(MFCreateMediaType(&type)) && type) {
+            type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+            type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+            if (SUCCEEDED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, type))) {
+                DWORD flags = 0;
+                LONGLONG timestamp = 0;
+                // 开头几帧常常是空的，多读几次。
+                for (int attempt = 0; attempt < 30 && !sample; ++attempt) {
+                    if (FAILED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, nullptr,
+                                                  &flags, &timestamp, &sample))) break;
+                    if (sample) break;
+                }
+                if (sample) {
+                    IMFMediaBuffer *buffer = nullptr;
+                    if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buffer)) && buffer) {
+                        BYTE *data = nullptr;
+                        DWORD length = 0;
+                        if (SUCCEEDED(buffer->Lock(&data, nullptr, &length)) && data) {
+                            IMFMediaType *current = nullptr;
+                            UINT32 width = 0;
+                            UINT32 height = 0;
+                            LONG stride = 0;
+                            if (SUCCEEDED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current)) && current) {
+                                MFGetAttributeSize(current, MF_MT_FRAME_SIZE, &width, &height);
+                                UINT32 rawStride = 0;
+                                if (SUCCEEDED(current->GetUINT32(MF_MT_DEFAULT_STRIDE, &rawStride))) {
+                                    stride = static_cast<LONG>(rawStride);
+                                }
+                                current->Release();
+                            }
+                            if (width > 0 && height > 0 && width < 16384 && height < 16384) {
+                                // 负 stride = 自下而上存，图得翻回来。
+                                const bool flipped = stride < 0;
+                                if (stride == 0) stride = static_cast<LONG>(width) * 4;
+                                if (flipped) stride = -stride;
+                                QImage frame(data, int(width), int(height), stride, QImage::Format_RGB32);
+                                if (flipped) frame = frame.flipped(Qt::Vertical);
+                                const QImage small = frame.scaled(320, 200, Qt::KeepAspectRatio,
+                                                                  Qt::SmoothTransformation);
+                                if (small.save(target, "PNG")) result = target;
+                            }
+                            buffer->Unlock();
+                        }
+                        buffer->Release();
+                    }
+                    sample->Release();
+                }
+            }
+        }
+        if (type) type->Release();
+        reader->Release();
+    }
+    if (readerAttributes) readerAttributes->Release();
+    MFShutdown();
+    return result;
+}
+#endif
 
 QString canonicalOrAbsolute(const QFileInfo &info)
 {
@@ -86,6 +183,18 @@ QString extractProjectString(const QString &text, const QString &key)
 
 } // namespace
 
+QString WallpaperImporter::videoThumbnail(const QString &videoPath, const QString &id)
+{
+#ifdef Q_OS_WIN
+    if (videoPath.isEmpty() || id.isEmpty()) return QString();
+    return makeVideoThumbnail(videoPath, id);
+#else
+    Q_UNUSED(videoPath)
+    Q_UNUSED(id)
+    return QString();
+#endif
+}
+
 bool WallpaperImporter::isSupportedFile(const QString &path)
 {
     const QString suffix = QFileInfo(path).suffix().toLower();
@@ -131,6 +240,8 @@ WallpaperItem WallpaperImporter::importPlainFile(const QString &path, QString *e
 
     if (kVideoSuffixes.contains(suffix)) {
         item.kind = WallpaperKind::Video;
+        // 没有自带封面就抽一帧，不然列表左边那格是空的。
+        item.previewPath = WallpaperImporter::videoThumbnail(path, item.id);
         return item;
     }
 
@@ -212,6 +323,10 @@ WallpaperItem WallpaperImporter::importProjectDirectory(const QString &directory
         if (item.entryPath.isEmpty()) {
         if (error) *error = QStringLiteral("视频壁纸没有可播放的视频文件。" );
             return {};
+        }
+        // 项目里没写 preview 的话，抽一帧补上，列表左边那格才不会是空的。
+        if (item.previewPath.isEmpty()) {
+            item.previewPath = WallpaperImporter::videoThumbnail(item.entryPath, item.id);
         }
         return item;
     }

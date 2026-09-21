@@ -247,6 +247,17 @@ void WebWallpaperView::reload()
     }
 }
 
+void WebWallpaperView::reloadPage(const QString &path, const QJsonObject &project)
+{
+    if (!m_webView || path.isEmpty()) return;
+    m_expectedNavigationUrl.clear();
+    m_activeNavigationId = 0;
+    m_webView->Navigate(L"about:blank");
+    QTimer::singleShot(60, this, [this, path, project] {
+        if (m_webView) loadLocalFile(path, project);
+    });
+}
+
 void WebWallpaperView::setAudioSettings(qreal volume, bool muted)
 {
     m_audioVolume = qBound<qreal>(0.0, volume, 1.0);
@@ -546,7 +557,13 @@ void WebWallpaperView::stopPageMedia()
 void WebWallpaperView::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    updateBounds();
+    // 拖窗口的角时尺寸会连续变化很多次。每次都推一次尺寸会让 WebView2 不断重排，
+    // 画面就会撕裂、松手后也可能停在错位的一帧上。等尺寸稳定下来再统一推一次。
+    const quint64 generation = ++m_boundsGeneration;
+    QTimer::singleShot(120, this, [this, generation] {
+        if (generation != m_boundsGeneration) return;
+        updateBounds();
+    });
 }
 
 void WebWallpaperView::createEnvironment()
@@ -667,6 +684,27 @@ void WebWallpaperView::controllerCompleted(HRESULT result, ICoreWebView2Controll
     updateBounds();
     m_controller->put_IsVisible(m_paused ? FALSE : TRUE);
     navigatePendingUrl();
+}
+
+void WebWallpaperView::refreshSurface()
+{
+    if (!m_controller) return;
+    const qreal scale = devicePixelRatioF();
+    RECT bounds { 0, 0, qRound(width() * scale), qRound(height() * scale) };
+    if (bounds.right <= 1 || bounds.bottom <= 1) return;
+    // 拖动窗口时 WebView2 的内容会跟窗口错位（它是独立合成的），松手后不会自己
+    // 重画，屏上就停在错位的那一帧 —— 而 Qt 又会跳过它覆盖的区域不画，那块旧像素
+    // 就永远留着（满屏线条）。1px 的抖动实测唤不醒它，缩一半再恢复才够（只存在
+    // 一帧，用户看不到）。
+    RECT shrunk { 0, 0, bounds.right / 2, bounds.bottom / 2 };
+    m_controller->put_Bounds(shrunk);
+    m_controller->put_Bounds(bounds);
+#ifdef Q_OS_WIN
+    if (HWND host = reinterpret_cast<HWND>(winId())) {
+        InvalidateRect(host, nullptr, TRUE);
+        UpdateWindow(host);
+    }
+#endif
 }
 
 void WebWallpaperView::updateBounds()

@@ -31,8 +31,14 @@ public:
     qreal webAudioVolume() const;
     bool webAudioMuted() const;
     void setNativeVideoHost(void *window);
-    // Parents the crop overlay to the still image surface so that the frame is
-    // painted in the same window as the picture.
+    // 拖动/缩放主窗口结束后调用：让网页视图重新呈现，否则会停在错位的那一帧。
+    void refreshPreviewSurface();
+    // 主窗口正在被拖动/调整大小：先盖上加载层（它是原生窗口，能把拖拽中的花屏和历史
+    // 帧全遮住），别让用户看着一地碎片。endWindowChange 时才真正收尾。
+    void beginWindowChange();
+    void endWindowChange();
+    // 裁剪框挂到播放器自己身上（不是挂在某个画面控件里），这样图片预览和视频
+    // 预览都能看到它；mpv 那种原生子窗口会盖住一切 Qt 控件，所以预览不用 mpv。
     void setPreviewOverlay(QWidget *overlay);
     void setPlaybackPaused(bool paused);
     void stop();
@@ -54,6 +60,8 @@ private:
     void presentVideoFrameNative(const QImage &image);
     void showLoading(const QString &message);
     void hideLoading();
+    // 加载层用完就销毁（见 hideLoading），需要时重建，避免留下盖住预览的幽灵像素。
+    void buildLoadingView();
     bool startMpv(const WallpaperItem &item);
     bool startVideoProcess(const WallpaperItem &item, const QString &playbackPath, bool preferMpv = false);
     void handleProxyFinished(QProcess *process, int exitCode, bool normalExit);
@@ -92,6 +100,8 @@ private:
     bool m_webAudioMuted = false;
     bool m_playbackPaused = false;
     bool m_loadingVisible = false;
+    // 正处于“拖动/调整窗口”状态（这时候屏幕上盖的是加载层）。
+    bool m_windowChanging = false;
     WallpaperItem m_pendingVideoItem;
     bool m_pendingPreferMpv = false;
     quint64 m_playGeneration = 0;

@@ -242,24 +242,8 @@ WallpaperPlayer::WallpaperPlayer(QWidget *parent) : QWidget(parent)
     m_videoSink = new QVideoSink(this);
     m_webView = new WebWallpaperView(this);
 
-    m_loadingView = new QWidget(this);
-    m_loadingView->setAutoFillBackground(true);
-    m_loadingView->setStyleSheet(QStringLiteral("background: #050505; color: #d0d7de;"));
-    auto *loadingLayout = new QVBoxLayout(m_loadingView);
-    loadingLayout->setContentsMargins(32, 32, 32, 32);
-    loadingLayout->setSpacing(12);
-    m_loadingLabel = new QLabel(QStringLiteral("正在加载壁纸..."), m_loadingView);
-    m_loadingLabel->setAlignment(Qt::AlignCenter);
-    m_loadingLabel->setWordWrap(true);
-    m_loadingProgress = new QProgressBar(m_loadingView);
-    m_loadingProgress->setRange(0, 0);
-    m_loadingProgress->setTextVisible(false);
-    m_loadingProgress->setFixedHeight(6);
-    loadingLayout->addStretch();
-    loadingLayout->addWidget(m_loadingLabel);
-    loadingLayout->addWidget(m_loadingProgress);
-    loadingLayout->addStretch();
-    m_loadingView->hide();
+    m_loadingView = nullptr;
+    buildLoadingView();
 
     m_statusView = new QLabel(this);
     m_statusView->setAlignment(Qt::AlignCenter);
@@ -288,7 +272,7 @@ WallpaperPlayer::WallpaperPlayer(QWidget *parent) : QWidget(parent)
         if (!image.isNull()) {
             m_videoFrame = image;
             if (m_renderVideoInRoot) presentVideoFrameNative(image);
-            else repaint();
+            else if (m_imageView) m_imageView->setImage(QPixmap::fromImage(image));
         }
         if (!image.isNull() && !m_videoFrameNotified) {
             m_videoFrameNotified = true;
@@ -336,8 +320,11 @@ void WallpaperPlayer::play(const WallpaperItem &item)
 
     if (item.kind == WallpaperKind::Video) {
         showLoading(QStringLiteral("正在准备视频壁纸..."));
-        m_renderVideoInRoot = true;
-        m_imageView->hide();
+        // 只有桌面（挂了原生宿主窗口）才走"自己往窗口里画帧"那条路。
+        m_renderVideoInRoot = (m_nativeVideoHost != nullptr);
+        // 预览要把帧画在图片层上（裁剪框也在那层），所以不能把图片层藏了。
+        if (m_renderVideoInRoot) m_imageView->hide();
+        m_videoView->clear();
         m_videoView->hide();
         m_webView->hide();
         m_statusView->hide();
@@ -365,21 +352,44 @@ void WallpaperPlayer::play(const WallpaperItem &item)
     stack->setCurrentWidget(m_statusView);
 }
 
+void WallpaperPlayer::buildLoadingView()
+{
+    if (m_loadingView) return;
+    m_loadingView = new QWidget(this);
+    // 必须是原生窗口：网页预览里的 WebView2、视频预览里的 mpv 都是原生子窗口，
+    // 普通 Qt 控件盖不住它们。
+    m_loadingView->setAttribute(Qt::WA_NativeWindow);
+    m_loadingView->setAutoFillBackground(true);
+    m_loadingView->setStyleSheet(QStringLiteral("background: #050505; color: #d0d7de;"));
+    auto *loadingLayout = new QVBoxLayout(m_loadingView);
+    loadingLayout->setContentsMargins(32, 32, 32, 32);
+    loadingLayout->setSpacing(12);
+    m_loadingLabel = new QLabel(QStringLiteral("正在加载壁纸..."), m_loadingView);
+    m_loadingLabel->setAlignment(Qt::AlignCenter);
+    m_loadingLabel->setWordWrap(true);
+    m_loadingProgress = new QProgressBar(m_loadingView);
+    m_loadingProgress->setRange(0, 0);
+    m_loadingProgress->setTextVisible(false);
+    m_loadingProgress->setFixedHeight(6);
+    loadingLayout->addStretch();
+    loadingLayout->addWidget(m_loadingLabel);
+    loadingLayout->addWidget(m_loadingProgress);
+    loadingLayout->addStretch();
+    m_loadingLabel->hide();
+    m_loadingProgress->hide();
+    m_loadingView->hide();
+}
+
 void WallpaperPlayer::showLoading(const QString &message)
 {
     m_loadingVisible = true;
     emit loadingChanged(true, message);
+    buildLoadingView();
     if (!m_loadingView) return;
     m_loadingLabel->setText(message);
+    m_loadingLabel->show();
+    m_loadingProgress->show();
     m_loadingView->setGeometry(rect());
-    // Only a native loading surface can cover the native child windows of the
-    // desktop video player or of WebView2. Preview surfaces keep it a plain Qt
-    // widget so that the still image, the overlay and the loading view share
-    // one window; separate native windows get filled with stale screen copies.
-    if (m_nativeVideoHost || m_current.kind == WallpaperKind::Web) {
-        m_loadingView->setAttribute(Qt::WA_NativeWindow);
-        syncNativeChildToParent(this, m_loadingView);
-    }
     m_loadingView->show();
     m_loadingView->raise();
 }
@@ -390,7 +400,17 @@ void WallpaperPlayer::hideLoading()
         m_loadingVisible = false;
         emit loadingChanged(false, QString());
     }
-    if (m_loadingView) m_loadingView->hide();
+    // 加载层是原生窗口（网页/视频那两档）。直接 hide 的话，它那块像素会被 DWM 留在
+    // 合成结果里，把下面的预览一直盖住（看起来就是“一直卡在加载中”）；销毁也不行。
+    // 改成缩到 1x1 再隐藏：尺寸一变 DWM 就会更新它的表面，留下的最多就一个像素。
+    // ⚠️ 必须先藏掉里面的文字和进度条，否则布局的 minimumSize 会把窗口顶回去，
+    // 缩不动（踩过）。
+    if (m_loadingView) {
+        if (m_loadingLabel) m_loadingLabel->hide();
+        if (m_loadingProgress) m_loadingProgress->hide();
+        m_loadingView->setGeometry(0, 0, 1, 1);
+        m_loadingView->hide();
+    }
 }
 
 void WallpaperPlayer::setPresentation(const WallpaperItem &item)
@@ -418,6 +438,42 @@ void WallpaperPlayer::setPresentation(const WallpaperItem &item)
     }
 }
 
+void WallpaperPlayer::beginWindowChange()
+{
+    // 只有网页壁纸需要这层遮挡：视频/图片预览都是普通 Qt widget，拖拽时会正常重绘。
+    if (m_current.kind != WallpaperKind::Web) return;
+    if (m_windowChanging) return;
+    m_windowChanging = true;
+    showLoading(QStringLiteral("正在加载网页壁纸..."));
+}
+
+void WallpaperPlayer::endWindowChange()
+{
+    if (!m_windowChanging) return;
+    m_windowChanging = false;
+    if (m_current.kind != WallpaperKind::Web) {
+        hideLoading();
+        return;
+    }
+    // WebView2 被遮住过之后就不会自己恢复呈现了（实测：切可见性 / 抖尺寸 / 刷宿主窗口
+    // 都唤不醒），只能真的重新加载一遍页面。
+    m_webView->reloadPage(m_current.entryPath, m_current.project);
+    // 注意：不能等 loadReady 来收这层过渡 —— 重新导航不一定再走一遍那个回调，
+    // 等下去就会一直卡在“正在加载”。所以这里无条件收起：页面就算还没画完，
+    // 也总比卡着转圈好（它会自己接着加载并在画完后显示出来）。
+    QTimer::singleShot(400, this, [this] {
+        if (m_windowChanging) return;
+        hideLoading();
+    });
+}
+
+void WallpaperPlayer::refreshPreviewSurface()
+{
+    if (m_current.kind != WallpaperKind::Web || !m_webView) return;
+    if (!m_webView->isVisible()) return;
+    m_webView->refreshSurface();
+}
+
 void WallpaperPlayer::setNativeVideoHost(void *window)
 {
     m_nativeVideoHost = window;
@@ -428,6 +484,8 @@ void WallpaperPlayer::setNativeVideoHost(void *window)
 
 void WallpaperPlayer::setPreviewOverlay(QWidget *overlay)
 {
+    // 挂在图片层上（原设计）：裁剪框和画面共享同一个窗口，自然就在画面之上。
+    // 视频预览也复用这一层（见 startVideoProcess），所以两种预览都能看到裁剪框。
     if (!overlay || !m_imageView) return;
     auto *host = qobject_cast<QVBoxLayout *>(m_imageView->layout());
     if (!host) return;
@@ -513,9 +571,7 @@ bool WallpaperPlayer::webAudioMuted() const
 void WallpaperPlayer::showSelectionPreview(const WallpaperItem &item)
 {
     auto *stack = qobject_cast<QStackedLayout *>(layout());
-    // Selection previews use a still image for videos. Keep the native video
-    // path completely inactive so an old child surface cannot appear beside
-    // the single preview surface and overlay.
+    // 预览里的视频走的是 mpv 原生子窗口，不用根窗口绘制那条路。
     m_renderVideoInRoot = false;
     m_videoView->hide();
     if (item.kind == WallpaperKind::Web) {
@@ -526,15 +582,19 @@ void WallpaperPlayer::showSelectionPreview(const WallpaperItem &item)
     m_current = item;
     setPresentation(item);
     if (item.kind == WallpaperKind::Video) {
-        const QString image = item.previewPath;
-        if (!image.isEmpty() && QFileInfo::exists(image)) {
-            showImage(image);
-        } else {
-        m_statusView->setText(QStringLiteral("视频壁纸已准备就绪。"));
-            stack->setCurrentWidget(m_statusView);
-            return;
+        // 直接放着看：走与桌面同一套流程，需要降分辨率时由软件内的转换工具
+        // （mf_proxy_generator.exe）先转出低画质版本再播。
+        play(item);
+        // mpv/mf 都没起来的退路：退回静态预览图，总比一片黑好。
+        const bool playing = (m_mpvProcess && m_mpvProcess->state() != QProcess::NotRunning)
+            || m_mfPlayerActive;
+        if (!playing) {
+            const QString image = item.previewPath;
+            if (!image.isEmpty() && QFileInfo::exists(image)) {
+                showImage(image);
+                if (stack) stack->setCurrentWidget(m_imageView);
+            }
         }
-        stack->setCurrentWidget(m_imageView);
         return;
     }
     play(item);
@@ -572,7 +632,6 @@ void WallpaperPlayer::stop()
     m_webView->clear();
     m_webView->hide();
     m_statusView->hide();
-    if (m_loadingView) m_loadingView->hide();
     m_sourcePixmap = {};
     m_imageView->clear();
 }
@@ -650,6 +709,19 @@ bool WallpaperPlayer::startVideoProcess(const WallpaperItem &item, const QString
 #ifdef Q_OS_WIN
     const QString mfExecutable = QCoreApplication::applicationDirPath() + QStringLiteral("/mf_video_player.exe");
     const QString executable = QCoreApplication::applicationDirPath() + QStringLiteral("/mpv/mpv.exe");
+
+    // 没有原生宿主窗口 = 这是预览。预览用 Qt 自己渲染：mpv / mf 都是原生子窗口，
+    // 会盖住裁剪框（普通 Qt 控件）。画面就画在图片层上，和裁剪框同一个窗口。
+    if (!m_nativeVideoHost) {
+        m_mfPlayerActive = false;
+        m_imageView->clear();
+        m_imageView->show();
+        m_imageView->raise();
+        hideLoading();
+        m_mediaPlayer->setSource(QUrl::fromLocalFile(playbackPath));
+        m_mediaPlayer->play();
+        return true;
+    }
 
     if (!preferMpv && m_nativeVideoHost && QFileInfo::exists(mfExecutable)) {
         const quintptr host = reinterpret_cast<quintptr>(m_nativeVideoHost);
@@ -858,19 +930,26 @@ void WallpaperPlayer::rescaleImage()
 void WallpaperPlayer::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    if (m_loadingView) {
+    // 视频预览的帧走图片层，所以这里不用管 m_videoView；
+    // 裁剪框是图片层的子控件，自己会跟着尺寸变。
+    // 只在加载层真的在用时才让它跟随尺寸；收起时它被缩成 1x1 挪在角落，
+    // 不能在这里又被拉回全尺寸。
+    if (m_loadingView && m_loadingVisible) {
         m_loadingView->setGeometry(rect());
-        if (m_nativeVideoHost || m_current.kind == WallpaperKind::Web) {
-            syncNativeChildToParent(this, m_loadingView);
-        }
+        syncNativeChildToParent(this, m_loadingView);
     }
     if (m_current.kind == WallpaperKind::Image) rescaleImage();
 }
 
 void WallpaperPlayer::paintEvent(QPaintEvent *event)
 {
-    QWidget::paintEvent(event);
     Q_UNUSED(event)
+    // 这一层必须真的填一次底。它带着 WA_OpaquePaintEvent，而且因为里面有 WebView2
+    // 而成了原生窗口：Qt 会认为“这块我自己会画”而跳过，实际 paintEvent 如果什么都不
+    // 做，保留在那里的就是更早的历史像素（旧边框、旧加载画面）—— 平时被预览画面
+    // 盖住，一旦画面停住就变成满屏“遗留下来的线条”。颜色跟预览画布一致。
+    QPainter painter(this);
+    painter.fillRect(rect(), QColor(0x0b, 0x16, 0x25));
 }
 
 void WallpaperPlayer::presentVideoFrameNative(const QImage &image)

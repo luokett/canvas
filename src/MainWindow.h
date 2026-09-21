@@ -15,12 +15,14 @@ class QEvent;
 class QFrame;
 class QLineEdit;
 class QMoveEvent;
+class QResizeEvent;
 class QProgressBar;
 class QPushButton;
 class QSystemTrayIcon;
 class QDoubleSpinBox;
 class QSlider;
 class QShowEvent;
+class QStackedWidget;
 class QToolButton;
 class QTimer;
 class QWidget;
@@ -28,6 +30,8 @@ class WallpaperPlayer;
 class CanvasAdjustOverlay;
 class WorkshopDownloadService;
 class WorkshopMarketDialog;
+class ShellHostClient;
+class QActionGroup;
 
 namespace RoseUi {
 class Backdrop;
@@ -46,6 +50,7 @@ protected:
     void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     void moveEvent(QMoveEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
 private slots:
     void onUpdateAvailable(const UpdateInfo &info);
@@ -67,6 +72,8 @@ private slots:
     void showSupportDialog();
 
 private:
+    // 窗口/预览画布尺寸稳定后的收尾：唤醒网页视图 + 重绘预览那块 + 整窗重绘。
+    void refreshAfterWindowChange();
     void importSinglePath(const QString &path);
     const WallpaperItem *selectedItem() const;
     void updateDetails(const WallpaperItem *item);
@@ -111,6 +118,10 @@ private:
     UpdateChecker *m_updateChecker = nullptr;
     QTimer *m_occlusionTimer = nullptr;
     QTimer *m_trayRetryTimer = nullptr;
+    ShellHostClient *m_shellHost = nullptr;
+    QActionGroup *m_taskbarModeActions = nullptr;
+    QStackedWidget *m_pageStack = nullptr;
+    QVector<QComboBox *> m_targetCombos;
     bool m_occlusionCandidate = false;
     bool m_occlusionState = false;
     int m_occlusionCandidateTicks = 0;

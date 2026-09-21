@@ -27,6 +27,85 @@ const QColor kRose(QStringLiteral("#c36f8b"));
 const QColor kLight(QStringLiteral("#f5dce2"));
 const QColor kMuted(QStringLiteral("#9aa4b0"));
 
+// 下拉框画成面板上的凹槽：上暗下亮的反向渐变 + 内侧顶阴影 + 右侧玫瑰色箭头方块。
+
+const QColor kEdgeInk(QStringLiteral("#0b1522"));
+
+// 像素风的向下箭头：一格一格画、关掉抗锯齿，边是硬的（用户喜欢这种像素味）。
+// 斜线拆成阶梯，不做平滑 —— 平滑的圆头折线跟按钮那套硬边语言不是一家人。
+void paintPixelArrow(QPainter &painter, const QPointF &center, const QColor &colour)
+{
+    static const char *const kRows[] = {
+        "XX.....XX",
+        ".XX...XX.",
+        "..XX.XX..",
+        "...XXX...",
+        "....X....",
+    };
+    constexpr int kRowCount = 5;
+    constexpr int kColumnCount = 9;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(colour);
+    const qreal x0 = qRound(center.x() - kColumnCount / 2.0);
+    const qreal y0 = qRound(center.y() - kRowCount / 2.0);
+    for (int row = 0; row < kRowCount; ++row) {
+        for (int column = 0; column < kColumnCount; ++column) {
+            if (kRows[row][column] != 'X') continue;
+            painter.drawRect(QRectF(x0 + column, y0 + row, 1.0, 1.0));
+        }
+    }
+    painter.restore();
+}
+
+QRectF paintWell(QPainter &painter, const QRectF &box, qreal radius, bool hovered, bool focused)
+{
+    const qreal inset = 1.6;
+    const QRectF plate = box.adjusted(inset, inset, -inset, -inset);
+    if (plate.width() < 10.0 || plate.height() < 8.0) return QRectF();
+
+    QLinearGradient well(QPointF(plate.left(), plate.top()), QPointF(plate.left(), plate.bottom()));
+    well.setColorAt(0.0, QColor(0x06, 0x0c, 0x16));
+    well.setColorAt(0.55, QColor(0x0d, 0x19, 0x29));
+    well.setColorAt(1.0, QColor(0x17, 0x2a, 0x43));
+
+    const QRectF field = plate.adjusted(1.1, 1.1, -1.1, -1.1);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(well);
+    painter.setPen(QPen(focused ? QColor(0xe3, 0xa0, 0xb3) : (hovered ? kRose : kEdgeInk),
+                        2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawRoundedRect(field, radius - 1.0, radius - 1.0);
+
+    painter.setPen(QPen(QColor(0, 0, 0, hovered ? 150 : 120), 2.0, Qt::SolidLine, Qt::FlatCap));
+    const qreal y = field.top() + 3.4;
+    painter.drawLine(QPointF(field.left() + radius * 0.85, y), QPointF(field.right() - radius * 0.85, y));
+    return field;
+}
+
+// 右侧那块箭头方块 —— 自己也当一个小按钮画：右下一条厚暗边 + 上/左亮轮廓，
+// 就是主工具栏按钮那一套的缩小版（用户特地要这个质感，可以多铺开）。
+// 返回里面的“面”，调用方照它摆箭头。
+QRectF paintBlockButton(QPainter &painter, const QRectF &block, const QColor &top, const QColor &bottom)
+{
+    const qreal dx = 2.6;
+    const qreal dy = 3.2;
+    const QRectF face = block.adjusted(0.6, 0.6, -(dx + 0.6), -(dy + 0.6));
+    if (face.width() < 6.0 || face.height() < 6.0) return QRectF();
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(6, 13, 22, 240));
+    painter.drawRoundedRect(face.translated(dx, dy), 6.5, 6.5);
+
+    QLinearGradient shade(QPointF(face.left(), face.top()), QPointF(face.left(), face.bottom()));
+    shade.setColorAt(0.0, top);
+    shade.setColorAt(1.0, bottom);
+    painter.setBrush(shade);
+    painter.setPen(QPen(QColor(246, 226, 232, 250), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawRoundedRect(face.adjusted(0.85, 0.85, -0.85, -0.85), 5.5, 5.5);
+    return face;
+}
+
 QFont comicFont(int pointSize)
 {
     const QString family = QFontDatabase::families().contains(QStringLiteral("Comic Sans MS"))
@@ -358,23 +437,6 @@ void paintBackdropFrame(QPainter &painter, const QRect &area)
     painter.restore();
 }
 
-void paintMotion(QPainter &painter, const QRect &area, qreal motionOffset)
-{
-    constexpr int tileWidth = 540;
-    constexpr int tileHeight = 330;
-    painter.save();
-    painter.setClipRect(area);
-    for (int row = -2; row <= 5; ++row) {
-        for (int column = -2; column <= 4; ++column) {
-            const qreal x = area.left() + column * tileWidth + motionOffset * tileWidth;
-            const qreal y = area.top() + row * tileHeight - motionOffset * tileHeight;
-            const int tileIndex = (row + column + 20) % 4;
-            paintRoseTile(painter, QRectF(x, y, tileWidth, tileHeight), tileIndex);
-        }
-    }
-    painter.restore();
-}
-
 } // namespace
 
 namespace RoseUi {
@@ -392,25 +454,79 @@ QString styleSheet()
         "QLabel#brandTitle{color:#f5dce2;font-size:27px;font-weight:700;} QLabel#brandSubtitle,QLabel#mutedLabel,QLabel#detailLabel{color:#9aa4b0;}"
         "QLabel#sectionTitle{color:#f5dce2;font-size:16px;font-weight:700;} QLabel#wallpaperTitle{color:#f5dce2;font-size:22px;font-weight:700;}"
         "QLabel#controlLabel{color:#9aa4b0;font-size:12px;font-weight:600;} QLabel#statusText{color:#f5dce2;padding-left:4px;}"
-        "QPushButton#settingsAction{padding:0;border-radius:13px;background:rgba(195,111,139,30);border:1px solid rgba(245,220,226,120);}"
-        "QPushButton#settingsAction:hover{background:rgba(195,111,139,78);border-color:#f5dce2;} QPushButton#settingsAction:pressed{background:rgba(195,111,139,120);}"
-        "QPushButton{min-height:30px;padding:0 8px;border:1px solid rgba(245,220,226,110);border-radius:8px;background:rgba(195,111,139,24);color:#f5dce2;font-weight:600;}"
-        "QPushButton:hover{background:rgba(195,111,139,70);border-color:#f5dce2;} QPushButton:pressed{background:rgba(195,111,139,115);padding-top:2px;}"
-        "QPushButton:disabled{color:#596572;background:rgba(17,30,48,190);border-color:rgba(154,164,176,45);}"
-        "QPushButton[role='primary']{background:#c36f8b;color:#111e30;border-color:#c36f8b;font-weight:700;} QPushButton[role='primary']:hover{background:#e3a0b3;border-color:#f5dce2;}"
-        "QPushButton[role='source']{background:rgba(195,111,139,36);color:#f5dce2;border-color:rgba(245,220,226,135);} QPushButton[role='source']:hover{background:rgba(195,111,139,82);}"
-        "QPushButton[role='danger']{color:#f5dce2;border-color:rgba(227,160,179,150);} QPushButton[role='danger']:hover{background:rgba(195,111,139,92);border-color:#e3a0b3;}"
-        "QPushButton[role='secondary']{min-height:30px;color:#f5dce2;border-color:rgba(245,220,226,110);background:rgba(195,111,139,26);}"
-        "QWidget#actionRow QPushButton{font-size:12px;padding:0 12px;border-radius:9px;min-height:32px;}"
-        "QWidget#actionRow QToolButton{min-width:32px;max-width:32px;min-height:32px;max-height:32px;border-radius:9px;font-size:15px;font-weight:700;background:rgba(195,111,139,26);border:1px solid rgba(245,220,226,110);}"
-        "QWidget#actionRow QToolButton:hover{background:rgba(195,111,139,70);border-color:#f5dce2;}"
-        "QWidget#controlRow QComboBox,QWidget#controlRow QDoubleSpinBox{min-height:32px;max-height:32px;padding:0 6px;border-radius:9px;}"
-        "QWidget#controlRow QComboBox::drop-down{width:20px;}"
-        "QLineEdit,QComboBox,QDoubleSpinBox{min-height:36px;border:1px solid rgba(245,220,226,105);border-radius:10px;padding:0 10px;background:rgba(195,111,139,22);color:#f5dce2;selection-background-color:#c36f8b;}"
-        "QLineEdit:hover,QComboBox:hover,QDoubleSpinBox:hover{border-color:#e3a0b3;} QLineEdit:focus,QComboBox:focus,QDoubleSpinBox:focus{border:2px solid #e3a0b3;}"
+        // 按钮 = 应用自己的“警示带”语言：粗墨边 + 右下沉边（贴纸感）。
+        // 轮廓这一圈上/左用**亮色**勾边、下/右保持厚墨沉边：亮暗对比一起来才立得住。
+        // ⚠️ pressed 不改边框宽度：那会改变 sizeHint、把旁边的按钮挤动。
+        //    改成“内容下移 + 底色加深”，一样有按下去的手感。
+        "QPushButton{border:2.5px solid rgba(245,220,226,140);border-right:4px solid #08111c;border-bottom:6px solid #08111c;"
+        "border-radius:10px;min-height:36px;padding:0 20px;color:#f5dce2;font-weight:700;"
+        "background:rgba(170,99,126,215);}"
+        "QPushButton:hover{background:rgba(195,111,139,132);border-top-color:rgba(245,220,226,200);border-left-color:rgba(245,220,226,200);}"
+        "QPushButton:pressed{padding-top:5px;background:rgba(150,72,98,190);}"
+        "QPushButton:disabled{color:#5a6674;border-color:rgba(11,21,34,150);background:rgba(17,30,48,150);}"
+        // 主操作：玫瑰粉实底 + 更厚的沉边，最凸。
+        "QPushButton[role='primary']{color:#f5dce2;background:#c36f8b;"
+        "border:2.5px solid rgba(245,220,226,170);border-right:4px solid #08111c;border-bottom:7px solid #08111c;}"
+        "QPushButton[role='primary']:hover{background:#d98aa4;border-top-color:rgba(255,255,255,205);border-left-color:rgba(255,255,255,205);}"
+        "QPushButton[role='primary']:pressed{padding-top:5px;background:#a95f79;}"
+        // 壁纸来源：石板蓝底 + 玫瑰边。原来是近黑的墨底，跟右下的厚暗边糊成一片，
+        // 现在全部角色的底色都抬到中明度，谁也不跟阴影（#08111c）混。
+        "QPushButton[role='source']{color:#f5dce2;background:rgba(63,91,130,238);"
+        "border:2.5px solid rgba(216,136,162,215);border-right:4px solid #08111c;border-bottom:6px solid #08111c;}"
+        "QPushButton[role='source']:hover{background:rgba(82,114,158,248);border-top-color:#e3a0b3;border-left-color:#e3a0b3;}"
+        "QPushButton[role='source']:pressed{padding-top:5px;background:rgba(48,72,105,248);}"
+        // 停止壁纸：青底 + 亮白边，跟蓝色、玫瑰色都分得开。
+        "QPushButton[role='stop']{color:#f5dce2;background:rgba(47,107,116,238);"
+        "border:2.5px solid rgba(245,220,226,175);border-right:4px solid #08111c;border-bottom:6px solid #08111c;}"
+        "QPushButton[role='stop']:hover{background:rgba(64,131,140,248);border-top-color:#f5dce2;border-left-color:#f5dce2;}"
+        "QPushButton[role='stop']:pressed{padding-top:5px;background:rgba(35,84,92,248);}"
+        // 删除：猩红底 + 红边，hover 再亮一档。
+        "QPushButton[role='danger']{color:#ffe4ec;background:rgba(158,52,80,225);"
+        "border:2.5px solid rgba(236,140,166,205);border-right:4px solid #08111c;border-bottom:5px solid #08111c;}"
+        "QPushButton[role='danger']:hover{color:#ffffff;background:#d4506f;border-top-color:#f5dce2;border-left-color:#f5dce2;}"
+        "QPushButton[role='danger']:pressed{padding-top:5px;background:#a83a58;}"
+        "QPushButton[role='secondary']{min-height:34px;background:#a8617f;}"
+        "QPushButton[role='secondary']:hover{background:#bd7692;border-top-color:rgba(245,220,226,205);border-left-color:rgba(245,220,226,205);}"
+        "QPushButton[role='secondary']:pressed{padding-top:5px;background:#8c4f69;}"
+        // 导航：选中 = 粉底 + 墨边 + 左侧白条。
+        "QPushButton[role='hub']{min-height:38px;text-align:left;padding:0 12px 0 10px;border-radius:9px;"
+        "border:2.5px solid transparent;background:transparent;color:rgba(245,220,226,215);}"
+        "QPushButton[role='hub']:hover{border-color:rgba(245,220,226,120);background:rgba(245,220,226,26);}"
+        "QPushButton[role='hub']:checked{color:#f5dce2;font-weight:700;border:2.5px solid #0b1522;"
+        "border-left:6px solid #f5dce2;border-bottom:6px solid #08111c;background:#c36f8b;padding-left:6px;}"
+        "QPushButton#settingsAction{padding:0;border:2.5px solid rgba(245,220,226,120);"
+        "border-right:4px solid #08111c;border-bottom:6px solid #08111c;background:rgba(17,30,48,160);}"
+        "QPushButton#settingsAction:hover{border-top-color:#c36f8b;border-left-color:#c36f8b;background:rgba(195,111,139,95);}"
+        "QPushButton#settingsAction:pressed{background:rgba(195,111,139,145);}"
+        "QWidget#actionRow QPushButton{font-size:12.5px;border-radius:10px;min-height:36px;padding:0 22px;}"
+        "QWidget#actionRow QPushButton:pressed{padding-top:5px;}"
+        "QWidget#actionRow QToolButton{min-width:36px;max-width:36px;min-height:36px;max-height:36px;"
+        "border:2.5px solid rgba(245,220,226,140);border-right:4px solid #08111c;border-bottom:6px solid #08111c;border-radius:10px;"
+        "font-size:16px;font-weight:700;color:#f5dce2;background:rgba(170,99,126,215);}"
+        "QWidget#actionRow QToolButton:hover{background:rgba(195,111,139,235);}"
+        "QWidget#controlRow QComboBox,QWidget#controlRow QDoubleSpinBox{min-height:36px;max-height:36px;}"
+        // 下拉框自绘（RoseUi::ComboBox），QSS 只管尺寸和弹出列表。
+        "QComboBox{border:0;border-radius:10px;padding:0 42px 0 13px;min-height:36px;background:transparent;}"
+        "QComboBox::drop-down{width:30px;border:0;background:transparent;}"
+        // 输入控件：面板上的“凹槽”，右侧一条色块当箭头按钮。
+        // 左右内边距压到 7px：数字框右侧还有一列上下箭头，边距大了数字就显示不全。
+        // ⚠️ QLineEdit 与 QDoubleSpinBox 的 padding 必须写成一样，否则内层把文字挤没。
+        "QLineEdit,QDoubleSpinBox{min-height:38px;border:2.5px solid #0b1522;border-radius:10px;"
+        "padding:0 7px;color:#f5dce2;selection-background-color:#c36f8b;background:rgba(9,17,28,195);}"
+        "QLineEdit:hover,QDoubleSpinBox:hover{border-color:#c36f8b;}"
+        "QLineEdit:focus,QDoubleSpinBox:focus{border-color:#e3a0b3;background:rgba(9,17,28,235);}"
+        "QDoubleSpinBox::up-button{width:22px;border-left:2px solid rgba(195,111,139,130);background:rgba(195,111,139,80);"
+        "border-top-right-radius:8px;}"
+        "QDoubleSpinBox::down-button{width:22px;border-left:2px solid rgba(195,111,139,130);background:rgba(195,111,139,80);"
+        "border-bottom-right-radius:8px;}"
+        "QDoubleSpinBox::up-button:hover,QDoubleSpinBox::down-button:hover{background:rgba(195,111,139,140);}"
         "QListWidget{border:0;background:transparent;outline:0;} QListWidget::item{min-height:80px;padding:0;color:#f5dce2;} QListWidget::item:hover,QListWidget::item:selected{background:transparent;}"
-        "QComboBox QAbstractItemView{background:#111e30;color:#f5dce2;border:1px solid #c36f8b;selection-background-color:#c36f8b;} QComboBox::drop-down{width:28px;border:0;}"
-        "QToolButton{min-width:30px;min-height:30px;border:0;border-radius:9px;color:#f5dce2;} QToolButton:hover{background:rgba(195,111,139,65);} QToolButton:checked{background:rgba(195,111,139,100);color:#f5dce2;}"
+        "QComboBox QAbstractItemView{background:#111e30;color:#f5dce2;border:2px solid #c36f8b;border-radius:8px;"
+        "padding:4px;outline:0;selection-background-color:#c36f8b;selection-color:#1a0f16;}"
+        "QComboBox QAbstractItemView::item{min-height:26px;padding:0 8px;border-radius:6px;}"
+        "QComboBox QAbstractItemView::item:hover{background:rgba(195,111,139,95);}"
+        "QComboBox QAbstractItemView::item:selected{background:#c36f8b;color:#1a0f16;}"
+        "QToolButton{min-width:30px;min-height:30px;border:none;border-radius:11px;color:#f5dce2;background:transparent;} QToolButton:hover{background:rgba(245,220,226,32);} QToolButton:checked{background:rgba(195,111,139,120);color:#f5dce2;}"
         "QSlider::groove:horizontal{height:5px;background:rgba(245,220,226,90);border-radius:2px;} QSlider::sub-page:horizontal{background:#c36f8b;border-radius:2px;} QSlider::handle:horizontal{width:15px;margin:-5px 0;border-radius:7px;background:#f5dce2;}"
         "QProgressBar{border:0;background:rgba(245,220,226,60);border-radius:3px;} QProgressBar::chunk{background:#c36f8b;border-radius:3px;}"
         "QSplitter::handle{background:transparent;} QSplitter::handle:hover{background:#c36f8b;}"
@@ -524,6 +640,58 @@ void Button::paintEvent(QPaintEvent *event)
     QPushButton::paintEvent(event);
 }
 
+ComboBox::ComboBox(QWidget *parent) : QComboBox(parent)
+{
+    setAttribute(Qt::WA_Hover);
+}
+
+void ComboBox::enterEvent(QEnterEvent *event)
+{
+    QComboBox::enterEvent(event);
+    m_hovered = true;
+    update();
+}
+
+void ComboBox::leaveEvent(QEvent *event)
+{
+    QComboBox::leaveEvent(event);
+    m_hovered = false;
+    update();
+}
+
+void ComboBox::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+
+    const QRectF box(rect());
+    const bool enabled = isEnabled();
+    const QRectF field = paintWell(painter, box, 10.0, m_hovered && enabled, hasFocus());
+    if (!field.isValid()) return;
+
+    const qreal blockWidth = qBound(22.0, field.width() * 0.36, 32.0);
+    const QRectF block(field.right() - blockWidth - 3.4, field.top() + 1.6,
+                       blockWidth, field.height() - 3.2);
+    const QRectF blockFace = paintBlockButton(painter, block,
+                                              enabled ? QColor(0xd8, 0x88, 0xa2) : QColor(0x33, 0x42, 0x55),
+                                              enabled ? QColor(0xa3, 0x59, 0x73) : QColor(0x22, 0x2f, 0x40));
+    if (blockFace.isValid()) {
+        paintPixelArrow(painter, blockFace.center() + QPointF(0.0, 0.5),
+                        QColor(0x2a, 0x0f, 0x19, enabled ? 230 : 130));
+    }
+
+    QFont font = painter.font();
+    font.setPixelSize(13);
+    font.setWeight(QFont::DemiBold);
+    painter.setFont(font);
+    painter.setPen(enabled ? kLight : QColor(0x5a, 0x66, 0x74));
+    QRectF area = field.adjusted(13.0, 0.0, -(blockWidth + 8.0), 0.0);
+    painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
+                     painter.fontMetrics().elidedText(currentText(), Qt::ElideRight,
+                                                      qMax(0, qRound(area.width()))));
+}
+
 GraffitiTitle::GraffitiTitle(const QString &text, QWidget *parent)
     : QWidget(parent), m_text(text)
 {
@@ -548,6 +716,8 @@ void GraffitiTitle::paintEvent(QPaintEvent *)
 Backdrop::Backdrop(QWidget *parent) : QWidget(parent)
 {
     setAttribute(Qt::WA_OpaquePaintEvent);
+    buildPattern();
+
     m_timer = new QTimer(this);
     connect(m_timer, &QTimer::timeout, this, [this] {
         m_motionOffset += 0.0095;
@@ -556,6 +726,15 @@ Backdrop::Backdrop(QWidget *parent) : QWidget(parent)
     });
     m_timer->setTimerType(Qt::CoarseTimer);
     m_timer->start(50);
+
+    // 缩放窗口时每个尺寸变化都要重画整个背景，再叠上 20fps 的图案动画就会把 UI
+    // 线程压死（实测连续缩放 48 次 = 7 秒 CPU，拖动时大片区域画不上）。停到缩放
+    // 停下来为止，静止后恢复。
+    m_resumeTimer = new QTimer(this);
+    m_resumeTimer->setSingleShot(true);
+    m_resumeTimer->setInterval(250);
+    m_resumeTimer->setTimerType(Qt::CoarseTimer);
+    connect(m_resumeTimer, &QTimer::timeout, this, [this] { setAnimating(true); });
 }
 
 void Backdrop::setAnimating(bool enabled)
@@ -567,38 +746,51 @@ void Backdrop::setAnimating(bool enabled)
     }
 }
 
-void Backdrop::rebuildCache()
+void Backdrop::buildPattern()
 {
     constexpr int tileWidth = 540;
     constexpr int tileHeight = 330;
-    m_cache = QImage(width() + tileWidth * 2, height() + tileHeight * 3,
-                     QImage::Format_ARGB32_Premultiplied);
-    m_cache.fill(Qt::transparent);
-    QPainter cachePainter(&m_cache);
-    cachePainter.setRenderHint(QPainter::Antialiasing);
-    paintMotion(cachePainter, QRect(-tileWidth, -tileHeight, m_cache.width(), m_cache.height()), 0.0);
-    m_cachedSize = size();
+    m_pattern = QPixmap(tileWidth * 4, tileHeight * 4);
+    m_pattern.fill(Qt::transparent);
+    QPainter patternPainter(&m_pattern);
+    patternPainter.setRenderHint(QPainter::Antialiasing);
+    // 4x4 个 tile 铺满整张图案（4 正好是一个花色周期，所以能无缝平铺）。
+    // tile 的花色按“全局行列号”算：图案的 (0,0) 对应旧实现里的 (1,1)，这样花纹
+    // 位置和以前按窗口尺寸建缓存时一模一样。
+    // 旧写法裁到了图案外面，右下角四分之一是空的 —— 平铺时就成了一道道空白割裂。
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            const int tileIndex = ((row + 1) + (column + 1) + 20) % 4;
+            paintRoseTile(patternPainter,
+                          QRectF(column * tileWidth, row * tileHeight, tileWidth, tileHeight),
+                          tileIndex);
+        }
+    }
 }
 
 void Backdrop::paintEvent(QPaintEvent *event)
 {
     Q_UNUSED(event);
-    if (m_cachedSize != size() || m_cache.isNull()) rebuildCache();
     QPainter painter(this);
     painter.fillRect(rect(), kInk);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
     constexpr int tileWidth = 540;
     constexpr int tileHeight = 330;
-    const QPointF origin(-tileWidth + m_motionOffset * tileWidth,
-                         -tileHeight - m_motionOffset * tileHeight);
-    painter.drawImage(origin, m_cache);
+    // 1:1 平铺。-540/-330 的起点让第一屏图案和旧的 drawImage 版本一致。
+    painter.drawTiledPixmap(rect(), m_pattern,
+                            QPoint(qRound(-tileWidth + m_motionOffset * tileWidth),
+                                   qRound(-tileHeight - m_motionOffset * tileHeight)));
     paintBackdropFrame(painter, rect());
 }
 
 void Backdrop::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    m_cachedSize = {};
+    // 拖动边框期间每个 resize 都跟着重画背景是白费的：动画停了以后，等尺寸稳定
+    // 再继续动。窗口被拖动（moveEvent）时也是同一套处理。
+    if (m_timer && m_timer->isActive()) {
+        m_timer->stop();
+        if (m_resumeTimer) m_resumeTimer->start();
+    }
 }
 
 } // namespace RoseUi

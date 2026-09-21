@@ -5,10 +5,13 @@
 #include "RoseUi.h"
 #include "WorkshopDownloadService.h"
 #include "WorkshopMarketDialog.h"
+#include "shell/CanvasShellHostClient.h"
 #include "update/UpdateChecker.h"
 #include "update/UpdateDialog.h"
 
+#include <QActionGroup>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -47,6 +50,7 @@
 #include <QStatusBar>
 #include <QSignalBlocker>
 #include <QStackedLayout>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -161,6 +165,10 @@ QIcon thumbnailForItem(const WallpaperItem &item)
 {
     QString path = item.previewPath;
     if (path.isEmpty() && item.kind == WallpaperKind::Image) path = item.entryPath;
+    // 视频没封面就现抽一帧（带缓存）—— 旧版本导入的项没有封面，这里也能补上。
+    if (path.isEmpty() && item.kind == WallpaperKind::Video) {
+        path = WallpaperImporter::videoThumbnail(item.entryPath, item.id);
+    }
     if (path.isEmpty() || !QFileInfo::exists(path)) return {};
 
     QImageReader reader(path);
@@ -296,6 +304,9 @@ public:
         }
     }
 
+    // 画布尺寸变化时回调，用来收尾清理（清掉中间尺寸留下的旧像素）。
+    std::function<void()> contentGeometryChanged;
+
 protected:
     void resizeEvent(QResizeEvent *event) override
     {
@@ -314,9 +325,13 @@ private:
             height = available.height();
             width = qRound(height * m_aspect);
         }
-        m_content->setGeometry((available.width() - width) / 2,
-                               (available.height() - height) / 2,
-                               qMax(0, width), qMax(0, height));
+        const QRect target((available.width() - width) / 2,
+                           (available.height() - height) / 2,
+                           qMax(0, width), qMax(0, height));
+        if (target == m_content->geometry()) return;
+        m_content->setGeometry(target);
+        // 画布尺寸真的变了：外面拿它当"预览区域动过了"的信号（带节流）。
+        if (contentGeometryChanged) contentGeometryChanged();
     }
 
     QWidget *m_content = nullptr;
@@ -763,6 +778,7 @@ MainWindow::MainWindow()
     m_moveResumeTimer->setInterval(180);
     connect(m_moveResumeTimer, &QTimer::timeout, this, [this] {
         if (m_roseBackdrop) m_roseBackdrop->setAnimating(true);
+        refreshAfterWindowChange();
     });
     central->setObjectName(QStringLiteral("centralWorkspace"));
     auto *root = new QVBoxLayout(central);
@@ -850,7 +866,7 @@ MainWindow::MainWindow()
     toolbarRow->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     auto *toolbar = new QHBoxLayout(toolbarRow);
     toolbar->setContentsMargins(0, 0, 0, 0);
-    toolbar->setSpacing(8);
+    toolbar->setSpacing(10);
     toolbar->addWidget(libraryToggle, 0, Qt::AlignVCenter);
     auto *importButton = new RoseUi::Button(QStringLiteral("导入壁纸"), toolbarPanel);
     importButton->setObjectName(QStringLiteral("primaryAction"));
@@ -874,6 +890,7 @@ MainWindow::MainWindow()
     applyButton->setProperty("role", "primary");
     applyButton->setToolTip(QStringLiteral("将选中的壁纸应用到桌面"));
     auto *stopButton = new RoseUi::Button(QStringLiteral("停止壁纸"), toolbarPanel);
+    stopButton->setProperty("role", "stop");
     stopButton->setToolTip(QStringLiteral("停止当前桌面壁纸"));
     // Keep every action at its natural width so the labels never elide, and pin
     // the whole row to the left instead of squeezing the buttons into the panel.
@@ -970,6 +987,11 @@ MainWindow::MainWindow()
         }
     }
     auto *previewContainer = new FixedAspectContainer(right, previewAspect);
+    // 预览画布每次改尺寸（启动、拖拽、切页）都会在中间尺寸上留下旧边框像素，
+    // 稳定下来之后统一清一次。复用移动/缩放那个 180ms 节流定时器。
+    previewContainer->contentGeometryChanged = [this] {
+        if (m_moveResumeTimer) m_moveResumeTimer->start();
+    };
     right->setMinimumWidth(0);
     m_previewSurface = new QFrame(previewContainer);
     m_previewSurface->setObjectName(QStringLiteral("previewSurface"));
@@ -1005,21 +1027,21 @@ MainWindow::MainWindow()
     auto *qualityLabel = new QLabel(QStringLiteral("画质"), m_renderPanel);
     qualityLabel->setObjectName(QStringLiteral("controlLabel"));
     renderLayout->addWidget(qualityLabel, 0, Qt::AlignVCenter);
-    m_qualityControl = new QComboBox(m_renderPanel);
+    m_qualityControl = new RoseUi::ComboBox(m_renderPanel);
     m_qualityControl->addItem(QStringLiteral("1K"), 1);
     m_qualityControl->addItem(QStringLiteral("2K"), 2);
     m_qualityControl->addItem(QStringLiteral("4K"), 4);
-    m_qualityControl->setFixedSize(64, 32);
+    m_qualityControl->setFixedSize(78, 36);
     m_qualityControl->setToolTip(QStringLiteral("选择输出画质"));
     renderLayout->addWidget(m_qualityControl, 0, Qt::AlignVCenter);
     auto *fpsLabel = new QLabel(QStringLiteral("帧率"), m_renderPanel);
     fpsLabel->setObjectName(QStringLiteral("controlLabel"));
     renderLayout->addWidget(fpsLabel, 0, Qt::AlignVCenter);
-    m_frameRateControl = new QComboBox(m_renderPanel);
+    m_frameRateControl = new RoseUi::ComboBox(m_renderPanel);
     m_frameRateControl->addItem(QStringLiteral("60"), 60);
     m_frameRateControl->addItem(QStringLiteral("80"), 80);
     m_frameRateControl->addItem(QStringLiteral("100"), 100);
-    m_frameRateControl->setFixedSize(64, 32);
+    m_frameRateControl->setFixedSize(78, 36);
     m_frameRateControl->setToolTip(QStringLiteral("选择目标帧率"));
     renderLayout->addWidget(m_frameRateControl, 0, Qt::AlignVCenter);
     renderLayout->addStretch(1);
@@ -1053,7 +1075,8 @@ MainWindow::MainWindow()
     m_resetPresentationButton = new RoseUi::Button(QStringLiteral("重置"), m_presentationPanel);
     m_resetPresentationButton->setObjectName(QStringLiteral("resetPresentationButton"));
     m_resetPresentationButton->setProperty("role", "secondary");
-    m_resetPresentationButton->setFixedSize(56, 32);
+    // 宽度交给 sizeHint（“重置”两个字 + 内边距），写死 56 会把文字切掉。
+    m_resetPresentationButton->setFixedHeight(32);
     m_resetPresentationButton->setToolTip(QStringLiteral("重置画面位置"));
     presentationLayout->addWidget(speedLabel, 0, Qt::AlignVCenter);
     presentationLayout->addWidget(m_speedControl, 0, Qt::AlignVCenter);
@@ -1093,45 +1116,52 @@ MainWindow::MainWindow()
     audioStack->addLayout(audioLayout);
     rightLayout->addWidget(m_webAudioPanel);
 
-    auto *inspectorPanel = new RoseUi::Panel(splitter);
-    inspectorPanel->setObjectName(QStringLiteral("inspectorPanel"));
-    inspectorPanel->setProperty("roseTitle", "CONTROL");
-    inspectorPanel->setFixedWidth(196);
-    auto *inspectorLayout = new QVBoxLayout(inspectorPanel);
-    inspectorLayout->setContentsMargins(16, 20, 16, 12);
-    inspectorLayout->setSpacing(8);
-    auto *inspectorTitle = new QLabel(QStringLiteral("检查器"), inspectorPanel);
-    inspectorTitle->setObjectName(QStringLiteral("sectionTitle"));
-    inspectorLayout->addWidget(inspectorTitle);
-    auto *inspectorHint = new QLabel(QStringLiteral("当前场景的外观与应用状态"), inspectorPanel);
-    inspectorHint->setObjectName(QStringLiteral("detailLabel"));
-    inspectorHint->setWordWrap(true);
-    inspectorHint->setMaximumHeight(30);
-    inspectorLayout->addWidget(inspectorHint);
-    auto *themeLabel = new QLabel(QStringLiteral("界面主题"), inspectorPanel);
-    themeLabel->setObjectName(QStringLiteral("panelTitle"));
-    inspectorLayout->addWidget(themeLabel);
-    auto *themeName = new QLabel(QStringLiteral("极地玫瑰"), inspectorPanel);
-    themeName->setObjectName(QStringLiteral("wallpaperTitle"));
-    themeName->setStyleSheet(QStringLiteral("font-size:16px;"));
-    inspectorLayout->addWidget(themeName);
-    auto *inspectorDivider = new QFrame(inspectorPanel);
-    inspectorDivider->setFrameShape(QFrame::HLine);
-    inspectorLayout->addWidget(inspectorDivider);
-    auto *statusTitle = new QLabel(QStringLiteral("场景状态"), inspectorPanel);
-    statusTitle->setObjectName(QStringLiteral("panelTitle"));
-    inspectorLayout->addWidget(statusTitle);
-    auto *inspectorStatus = new QLabel(QStringLiteral("已载入"), inspectorPanel);
-    inspectorStatus->setObjectName(QStringLiteral("detailLabel"));
-    inspectorLayout->addWidget(inspectorStatus);
-    inspectorLayout->addStretch();
-    auto *inspectorAction = new RoseUi::Button(QStringLiteral("应用到桌面"), inspectorPanel);
-    inspectorAction->setProperty("role", "primary");
-    inspectorLayout->addWidget(inspectorAction);
+    // 右侧“中心”只是导航：点分类换整个主区域页面，不弹新窗口、不动窗口尺寸。
+    auto *hubPanel = new RoseUi::Panel(splitter);
+    hubPanel->setObjectName(QStringLiteral("inspectorPanel"));
+    hubPanel->setProperty("roseTitle", "CENTER");
+    hubPanel->setFixedWidth(196);
+    auto *hubLayout = new QVBoxLayout(hubPanel);
+    hubLayout->setContentsMargins(16, 20, 16, 12);
+    hubLayout->setSpacing(8);
+    auto *hubTitle = new QLabel(QStringLiteral("中心"), hubPanel);
+    hubTitle->setObjectName(QStringLiteral("sectionTitle"));
+    hubLayout->addWidget(hubTitle);
+    auto *hubHint = new QLabel(QStringLiteral("选择要调节的部分"), hubPanel);
+    hubHint->setObjectName(QStringLiteral("detailLabel"));
+    hubHint->setWordWrap(true);
+    hubLayout->addWidget(hubHint);
+
+    // 导航项：壁纸 / 系统界面。（鼠标图案后续再加，现在不摆按钮。）
+    auto *wallpaperTab = new RoseUi::Button(QStringLiteral("壁纸"), hubPanel);
+    wallpaperTab->setProperty("role", "hub");
+    wallpaperTab->setCheckable(true);
+    auto *systemTab = new RoseUi::Button(QStringLiteral("系统界面"), hubPanel);
+    systemTab->setProperty("role", "hub");
+    systemTab->setCheckable(true);
+    hubLayout->addWidget(wallpaperTab);
+    hubLayout->addWidget(systemTab);
+    hubLayout->addStretch(1);
+
+    auto *hubGroup = new QButtonGroup(hubPanel);
+    hubGroup->setExclusive(true);
+    hubGroup->addButton(wallpaperTab, 0);
+    hubGroup->addButton(systemTab, 1);
+    wallpaperTab->setChecked(true);
+    connect(hubGroup, &QButtonGroup::idClicked, this, [this](int index) {
+        if (m_pageStack) m_pageStack->setCurrentIndex(index);
+        // 切页要重画整页，这时背景动画插进来只会拖慢首帧；先停，静止后恢复。
+        if (m_roseBackdrop) m_roseBackdrop->setAnimating(false);
+        if (m_moveResumeTimer) m_moveResumeTimer->start();
+    });
+
+    // 主区域整页切换：第 0 页是原来的壁纸界面；系统界面页在 ShellHostClient 就绪后建。
+    m_pageStack = new QStackedWidget(splitter);
+    m_pageStack->addWidget(right);
 
     splitter->addWidget(libraryPanel);
-    splitter->addWidget(right);
-    splitter->addWidget(inspectorPanel);
+    splitter->addWidget(m_pageStack);
+    splitter->addWidget(hubPanel);
     splitter->setChildrenCollapsible(false);
     splitter->setCollapsible(0, true);
     splitter->setStretchFactor(0, 0);
@@ -1174,7 +1204,6 @@ MainWindow::MainWindow()
     connect(marketButton, &QPushButton::clicked, this, &MainWindow::importWorkshop);
     connect(removeButton, &QPushButton::clicked, this, &MainWindow::removeSelected);
     connect(applyButton, &QPushButton::clicked, this, &MainWindow::applySelected);
-    connect(inspectorAction, &QPushButton::clicked, this, &MainWindow::applySelected);
 #ifdef Q_OS_WIN
     connect(autoStartAction, &QAction::toggled, this, [this, autoStartAction](bool enabled) {
         if (setAutoStartEnabled(enabled)) return;
@@ -1223,7 +1252,143 @@ MainWindow::MainWindow()
     connect(m_librarySearch, &QLineEdit::textChanged, this, &MainWindow::updateLibraryFilter);
     connect(&m_library, &WallpaperLibrary::changed, this, &MainWindow::refreshLibrary);
 
+    // ShellHostClient 要先于托盘菜单创建：菜单里要按它是否可用决定能否点。
+    m_shellHost = new ShellHostClient(this);
     setupTrayIcon();
+
+    // 系统界面页：每个目标进程一行，各自选外观。
+    if (m_pageStack) {
+        auto *systemPage = new QWidget(m_pageStack);
+        auto *systemPageLayout = new QVBoxLayout(systemPage);
+        systemPageLayout->setContentsMargins(16, 16, 16, 16);
+        systemPageLayout->setSpacing(12);
+        auto *shellPanel = new RoseUi::Panel(systemPage);
+        shellPanel->setObjectName(QStringLiteral("settingsPanel"));
+        shellPanel->setProperty("roseTitle", "SYSTEM");
+        auto *shellPanelLayout = new QVBoxLayout(shellPanel);
+        shellPanelLayout->setContentsMargins(20, 22, 20, 20);
+        shellPanelLayout->setSpacing(12);
+        auto *shellTitle = new RoseUi::GraffitiTitle(QStringLiteral("SYSTEM"), shellPanel);
+        shellPanelLayout->addWidget(shellTitle, 0, Qt::AlignLeft);
+
+        m_targetCombos.clear();
+        for (int index = 0; index < m_shellHost->targetCount(); ++index) {
+            auto *row = new QWidget(shellPanel);
+            row->setObjectName(QStringLiteral("controlRow"));
+            auto *rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(10);
+            auto *label = new QLabel(m_shellHost->targetLabel(index), row);
+            label->setObjectName(QStringLiteral("panelTitle"));
+            label->setFixedWidth(150);
+            rowLayout->addWidget(label, 0, Qt::AlignVCenter);
+            auto *combo = new RoseUi::ComboBox(row);
+            combo->addItem(QStringLiteral("系统默认"), static_cast<uint>(ShellTaskbarMode::System));
+            combo->addItem(QStringLiteral("全透明"), static_cast<uint>(ShellTaskbarMode::Clear));
+            combo->addItem(QStringLiteral("玻璃"), static_cast<uint>(ShellTaskbarMode::Blur));
+            combo->addItem(QStringLiteral("亚克力"), static_cast<uint>(ShellTaskbarMode::Acrylic));
+            combo->setFixedSize(178, 36);
+            const int current = combo->findData(m_shellHost->targetMode(index));
+            if (current >= 0) combo->setCurrentIndex(current);
+            combo->setEnabled(m_shellHost->available());
+            connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this, index, combo](int row_) {
+                        if (m_shellHost) {
+                            m_shellHost->setTargetMode(index, combo->itemData(row_).toUInt());
+                        }
+                    });
+            rowLayout->addWidget(combo, 0, Qt::AlignVCenter);
+            auto *state = new QLabel(row);
+            state->setObjectName(QStringLiteral("detailLabel"));
+            state->setText(m_shellHost->targetRunning(index) ? QStringLiteral("运行中")
+                                                            : QStringLiteral("未运行"));
+            rowLayout->addWidget(state, 1, Qt::AlignVCenter);
+            shellPanelLayout->addWidget(row);
+            m_targetCombos.append(combo);
+        }
+        // 文件夹窗口：不是进程内的 XAML，走窗口层磨砂，所以单独一行。
+        {
+            auto *row = new QWidget(shellPanel);
+            row->setObjectName(QStringLiteral("controlRow"));
+            auto *rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(10);
+            auto *label = new QLabel(QStringLiteral("文件夹窗口（资源管理器）"), row);
+            label->setObjectName(QStringLiteral("panelTitle"));
+            label->setFixedWidth(150);
+            rowLayout->addWidget(label, 0, Qt::AlignVCenter);
+            auto *combo = new RoseUi::ComboBox(row);
+            combo->addItem(QStringLiteral("系统默认"), static_cast<uint>(ShellTaskbarMode::System));
+            combo->addItem(QStringLiteral("全透明"), static_cast<uint>(ShellTaskbarMode::Clear));
+            combo->addItem(QStringLiteral("模糊"), static_cast<uint>(ShellTaskbarMode::Blur));
+            combo->addItem(QStringLiteral("亚克力"), static_cast<uint>(ShellTaskbarMode::Acrylic));
+            combo->setFixedSize(178, 36);
+            const int current = combo->findData(m_shellHost->folderMode());
+            if (current >= 0) combo->setCurrentIndex(current);
+            combo->setEnabled(m_shellHost->available());
+            connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this, combo](int row_) {
+                        if (m_shellHost) m_shellHost->setFolderMode(combo->itemData(row_).toUInt());
+                    });
+            rowLayout->addWidget(combo, 0, Qt::AlignVCenter);
+            // 状态列统一短文案；长说明挪到悬停提示，否则两行长句把这一列撞得比其他行宽很多。
+            auto *hint = new QLabel(row);
+            hint->setObjectName(QStringLiteral("detailLabel"));
+            const auto refreshHint = [hint](int row) {
+                const bool enabled = row > 0;
+                hint->setText(enabled ? QStringLiteral("已启用") : QStringLiteral("未启用"));
+            };
+            refreshHint(combo->currentIndex());
+            connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, refreshHint);
+            hint->setToolTip(QStringLiteral("窗口层模糊（真实磨砂，实测有效）。\n"
+                                            "注意：只影响文件夹窗口的内容区，"
+                                            "顶部那条（标签栏/地址栏/工具栏）是独立的 XAML 界面，改不到。"));
+            rowLayout->addWidget(hint, 1, Qt::AlignVCenter);
+            shellPanelLayout->addWidget(row);
+        }
+        // 溢出面板（托盘那个"显示隐藏的图标"）：**独立按钮**，和任务栏模式解耦。
+        // 挤在任务栏模式里会导致"切任务栏就把面板一起改掉/还原"，一直出问题。
+        {
+            auto *row = new QWidget(shellPanel);
+            row->setObjectName(QStringLiteral("controlRow"));
+            auto *rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(10);
+            auto *label = new QLabel(QStringLiteral("托盘溢出面板"), row);
+            label->setObjectName(QStringLiteral("panelTitle"));
+            label->setFixedWidth(150);
+            rowLayout->addWidget(label, 0, Qt::AlignVCenter);
+            auto *combo = new RoseUi::ComboBox(row);
+            combo->addItem(QStringLiteral("系统默认"), static_cast<uint>(ShellTaskbarMode::System));
+            combo->addItem(QStringLiteral("玻璃"), static_cast<uint>(ShellTaskbarMode::Blur));
+            combo->setFixedSize(178, 36);
+            const int current = combo->findData(m_shellHost->overflowMode());
+            if (current >= 0) combo->setCurrentIndex(current);
+            combo->setEnabled(m_shellHost->available());
+            connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                    [this, combo](int row_) {
+                        if (m_shellHost) m_shellHost->setOverflowMode(combo->itemData(row_).toUInt());
+                    });
+            rowLayout->addWidget(combo, 0, Qt::AlignVCenter);
+            auto *hint = new QLabel(row);
+            hint->setObjectName(QStringLiteral("detailLabel"));
+            const auto refreshHint2 = [hint](int row) {
+                hint->setText(row > 0 ? QStringLiteral("已启用") : QStringLiteral("未启用"));
+            };
+            refreshHint2(combo->currentIndex());
+            connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, refreshHint2);
+            hint->setToolTip(QStringLiteral("托盘那个“显示隐藏的图标”面板的样式，"
+                                            "独立于任务栏模式（互不影响）。\n"
+                                            "面板关闭时元素不存在，切完设置后打开面板才能看到效果。"));
+            rowLayout->addWidget(hint, 1, Qt::AlignVCenter);
+            shellPanelLayout->addWidget(row);
+        }
+        shellPanelLayout->addStretch(1);
+        systemPageLayout->addWidget(shellPanel, 1);
+        m_pageStack->addWidget(systemPage);
+    }
+
+    m_shellHost->resume();
     refreshLibrary();
 
 
@@ -1352,8 +1517,8 @@ void MainWindow::selectWallpaper()
         return;
     }
 
-    m_previewPlayer->setRenderPreferences(m_qualityControl->currentData().toInt(),
-                                          m_frameRateControl->currentData().toInt());
+    // 预览固定用 1K：视频预览走软件内转换工具生成的低画质版本，预览窗口小，够用且省开销。
+    m_previewPlayer->setRenderPreferences(1, m_frameRateControl->currentData().toInt());
     m_previewPlayer->showSelectionPreview(*item);
     WallpaperItem original = *item;
     original.scale = 1.0;
@@ -1542,6 +1707,38 @@ void MainWindow::moveEvent(QMoveEvent *event)
     QMainWindow::moveEvent(event);
     if (!m_roseBackdrop || !m_moveResumeTimer) return;
     m_roseBackdrop->setAnimating(false);
+    // 拖动时网页视图会跟窗口错位；先在预览上盖一层加载过渡（原生层，遮住花屏），
+    // 停下来之后再收尾。
+    if (m_previewPlayer) m_previewPlayer->beginWindowChange();
+    m_moveResumeTimer->start();
+}
+
+void MainWindow::refreshAfterWindowChange()
+{
+    // 窗口或预览画布尺寸稳定下来后调用。要做三件事：
+    // 1) 收尾拖拽状态 —— 网页预览会重新导航一次（WebView2 被遮住过就不会自己恢复
+    //    呈现，重新导航是唯一可靠的办法）；其它类型直接收掉加载层。
+    // 2) 让预览播放器重画自己那块 —— 它是原生窗口，Qt 重绘整窗口时会跳过它的
+    //    区域，尺寸变化留下的旧像素（满屏的线条）只能靠它自己擦。
+    // 3) 整个窗口强制重绘一次 —— 拖窗口的角时 Windows 在调整循环里直接拉伸旧画面，
+    //    松手后那些拉伸痕迹要整窗重绘才能清干净。
+    if (m_previewPlayer) {
+        m_previewPlayer->endWindowChange();
+        m_previewPlayer->repaint();
+    }
+    if (m_desktopPlayer) m_desktopPlayer->refreshPreviewSurface();
+    repaint();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    // 拖窗口的角改大小时，每个尺寸变化都会重绘整个背景，而且网页视图（独立合成
+    // 的原生窗口）在调整循环里会停止呈现，松手后就是一块花掉的旧画面。先在预览上
+    // 盖一层加载过渡（原生层，遮住花屏），停下来之后再统一收尾。
+    if (!m_roseBackdrop || !m_moveResumeTimer) return;
+    m_roseBackdrop->setAnimating(false);
+    if (m_previewPlayer) m_previewPlayer->beginWindowChange();
     m_moveResumeTimer->start();
 }
 
@@ -1673,6 +1870,8 @@ void MainWindow::showSupportDialog()
 void MainWindow::quitApplication()
 {
     m_quitting = true;
+    // 退出前把任务栏等系统界面恢复成默认，避免留下半成品状态。
+    if (m_shellHost) m_shellHost->restoreAll();
     close();
     QApplication::quit();
 }
@@ -1707,6 +1906,38 @@ void MainWindow::setupTrayIcon()
     auto *menu = new QMenu(this);
     auto *showAction = menu->addAction(QStringLiteral("显示控制面板"));
     auto *shortcutAction = menu->addAction(QStringLiteral("创建桌面快捷方式"));
+
+    // ZenDesktop 效果入口：任务栏外观由独立的 Shell 插件运行时负责，
+    // 这里只负责把用户选择送过去（见 AGENT_HANDOFF_ZENDESKTOP.md 第七节边界）。
+    auto *taskbarMenu = menu->addMenu(QStringLiteral("任务栏效果"));
+    if (m_shellHost && m_shellHost->available()) {
+        m_taskbarModeActions = new QActionGroup(taskbarMenu);
+        m_taskbarModeActions->setExclusive(true);
+        const struct {
+            const char *label;
+            ShellTaskbarMode mode;
+        } entries[] = {
+            {"系统默认", ShellTaskbarMode::System},
+            {"清除（全透明）", ShellTaskbarMode::Clear},
+            {"玻璃", ShellTaskbarMode::Blur},
+            {"亚克力", ShellTaskbarMode::Acrylic},
+        };
+        for (const auto &entry : entries) {
+            auto *action = taskbarMenu->addAction(QString::fromUtf8(entry.label));
+            action->setCheckable(true);
+            action->setChecked(m_shellHost->targetMode(0) == static_cast<quint32>(entry.mode));
+            m_taskbarModeActions->addAction(action);
+            const quint32 mode = static_cast<quint32>(entry.mode);
+            connect(action, &QAction::triggered, this, [this, mode] {
+                if (m_shellHost) m_shellHost->setTargetMode(0, mode);
+            });
+        }
+    } else {
+        auto *missingAction = taskbarMenu->addAction(
+            m_shellHost ? m_shellHost->runtimeHint() : QStringLiteral("Shell 运行时不可用"));
+        missingAction->setEnabled(false);
+    }
+
     auto *stopAction = menu->addAction(QStringLiteral("停止壁纸"));
     menu->addSeparator();
     auto *quitAction = menu->addAction(QStringLiteral("退出程序"));
@@ -1800,7 +2031,7 @@ void MainWindow::saveRenderPreferences()
     if (!selected || (selected->kind != WallpaperKind::Video && selected->kind != WallpaperKind::Web)) return;
 
     WallpaperItem item = *selected;
-    m_previewPlayer->setRenderPreferences(qualityK, targetFps);
+    m_previewPlayer->setRenderPreferences(1, targetFps);
     m_previewPlayer->showSelectionPreview(item);
 
     if (settings.value(QStringLiteral("runtime/activeWallpaperId")).toString() != item.id) return;

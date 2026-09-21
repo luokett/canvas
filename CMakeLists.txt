@@ -88,6 +88,9 @@ qt_add_executable(desktop_canvas WIN32
     src/update/UpdateDialog.h
     src/update/CloudWallpaperSource.cpp
     src/update/CloudWallpaperSource.h
+    src/shell/CanvasShellHostClient.cpp
+    src/shell/CanvasShellHostClient.h
+    src/shell/ShellThemeState.h
 )
 
 add_executable(mf_video_player
@@ -294,3 +297,67 @@ target_link_libraries(video_decode_smoke_test PRIVATE
     Qt6::Widgets
     Qt6::Multimedia
 )
+
+# 任务栏效果冒烟测试：不依赖 Qt，可单独跑，用来验证目标机上的任务栏发现、
+# 应用和恢复。带 --hold 时可在保持效果期间做人工目视确认。
+# 该目标目前是唯一使用者：在主程序接入第一个真正生效的机制之前，不把这份
+# 代码编进 desktop_canvas，避免死代码进入发布体积。
+add_executable(shell_effects_smoke_test
+    tests/ShellEffectsSmokeTest.cpp
+    src/shell/ShellTaskbarEffects.cpp
+    src/shell/ShellTaskbarEffects.h
+    src/shell/ShellThemeState.h
+)
+
+target_include_directories(shell_effects_smoke_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+if (WIN32)
+    target_link_libraries(shell_effects_smoke_test PRIVATE
+        user32
+        dwmapi
+    )
+    target_link_options(shell_effects_smoke_test PRIVATE -municode)
+endif()
+
+# Shell 运行时（阶段 1）：命令行宿主 + 探针插件 DLL + 注入测试目标进程。
+# 这里刻意不含 Qt：宿主和插件都要能在没有 Qt 的进程（explorer.exe）里工作。
+if (WIN32)
+    add_executable(canvas_shell_host
+        shell-runtime/host/CanvasShellHost.cpp
+        shell-runtime/common/ShellPipe.cpp
+        shell-runtime/common/ShellPipe.h
+    )
+    target_link_libraries(canvas_shell_host PRIVATE user32 advapi32)
+    target_link_options(canvas_shell_host PRIVATE -municode)
+
+    add_library(canvas_explorer_probe SHARED
+        shell-runtime/plugins/explorer-probe/CanvasExplorerProbe.cpp
+        shell-runtime/common/ShellPipe.cpp
+        shell-runtime/common/ShellPipe.h
+    )
+    set_target_properties(canvas_explorer_probe PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "CanvasExplorerProbe"
+    )
+    target_include_directories(canvas_explorer_probe PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/shell-runtime"
+    )
+    target_link_libraries(canvas_explorer_probe PRIVATE advapi32)
+    # 注入 explorer 的 DLL 必须自带运行库：目标进程里没有 MinGW 的 DLL。
+    target_link_options(canvas_explorer_probe PRIVATE
+        -static
+        -static-libgcc
+        -static-libstdc++
+        -Wl,--no-undefined
+    )
+
+    add_executable(canvas_injection_sleeper
+        shell-runtime/sleeper/CanvasSleeper.cpp
+    )
+    target_link_options(canvas_injection_sleeper PRIVATE -municode)
+
+    add_dependencies(canvas_shell_host canvas_explorer_probe)
+    # 宿主与插件输出到同一目录，无需额外拷贝步骤。
+endif()

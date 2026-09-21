@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QComboBox>
 #include <QFrame>
 #include <QIcon>
 #include <QImage>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSize>
 #include <QString>
@@ -40,12 +42,28 @@ protected:
     void paintEvent(QPaintEvent *event) override;
 };
 
+// 保留子类只为将来单独调按钮用；外观目前仍由 styleSheet() 里的 QSS 画。
 class Button final : public QPushButton {
 public:
     explicit Button(const QString &text, QWidget *parent = nullptr);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+};
+
+// 下拉框：画成面板上的凹槽（上暗下亮的反向渐变 + 内侧顶阴影），
+// 右侧一块玫瑰色箭头方块。
+class ComboBox final : public QComboBox {
+public:
+    explicit ComboBox(QWidget *parent = nullptr);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void enterEvent(QEnterEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+
+private:
+    bool m_hovered = false;
 };
 
 class GraffitiTitle final : public QWidget {
@@ -70,11 +88,13 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
-    void rebuildCache();
+    void buildPattern();
 
     QTimer *m_timer = nullptr;
-    QImage m_cache;
-    QSize m_cachedSize;
+    QTimer *m_resumeTimer = nullptr;
+    // 图案是 4 种 tile 循环铺出来的，所以 4x4 块就能无缝平铺：一份固定尺寸的
+    // 图案缓存可以服务任意窗口尺寸，缩放窗口不用重建。
+    QPixmap m_pattern;
     qreal m_motionOffset = 0.0;
 };
 

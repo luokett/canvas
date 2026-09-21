@@ -13,6 +13,8 @@
 !experiments/**
 experiments/**/build/
 experiments/**/build/**
+!shell-runtime/
+!shell-runtime/**
 !third_party/
 !third_party/qwindowkit-1.5.0/
 !third_party/qwindowkit-1.5.0/**

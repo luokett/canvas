@@ -21,9 +21,15 @@ public:
     void loadLocalFile(const QString &path, const QJsonObject &project = {});
     void loadUrl(const QUrl &url);
     void reload();
+    // 重新加载当前本地页面。直接 Navigate 同一个地址经常不会触发导航事件
+    // （于是等不到 loadReady、页面也不刷新），所以先退到空白页再导航回来。
+    void reloadPage(const QString &path, const QJsonObject &project);
     void setRenderPreferences(int qualityK, int targetFps);
     void setAudioSettings(qreal volume, bool muted);
     void setPaused(bool paused);
+    // 窗口被拖动/遮挡后 WebView2 不一定会自己重画（它是独立合成的），屏上会停在
+    // 被拖乱的那一帧。推一次可见性和尺寸逼它重新呈现。
+    void refreshSurface();
     void clear();
 
 signals:
@@ -78,6 +84,8 @@ private:
     bool m_creatingEnvironment = false;
     quint64 m_activeNavigationId = 0;
     quint64 m_readyGeneration = 0;
+    // 递增序号：resize 连续来时只让最后一次真的去推 WebView2 的尺寸。
+    quint64 m_boundsGeneration = 0;
     QString m_expectedNavigationUrl;
 };
 #else
@@ -88,9 +96,11 @@ public:
     void loadLocalFile(const QString &, const QJsonObject & = {}) {}
     void loadUrl(const QUrl &) {}
     void reload() {}
+    void reloadPage(const QString &, const QJsonObject &) {}
     void setRenderPreferences(int, int) {}
     void setAudioSettings(qreal, bool) {}
     void setPaused(bool) {}
+    void refreshSurface() {}
     void clear() {}
 signals:
     void loadFailed(const QString &);

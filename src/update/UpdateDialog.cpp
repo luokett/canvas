@@ -36,11 +36,11 @@ UpdateDialog::UpdateDialog(QWidget *parent)
 
     auto *btnLayout = new QHBoxLayout;
     btnLayout->setSpacing(8);
-    m_downloadBtn = new QPushButton(QStringLiteral("下载更新"), this);
+    m_downloadBtn = new RoseUi::Button(QStringLiteral("下载更新"), this);
     m_downloadBtn->setProperty("role", "primary");
-    m_openBtn = new QPushButton(QStringLiteral("打开发布页"), this);
+    m_openBtn = new RoseUi::Button(QStringLiteral("打开发布页"), this);
     m_openBtn->setProperty("role", "secondary");
-    m_skipBtn = new QPushButton(QStringLiteral("暂不更新"), this);
+    m_skipBtn = new RoseUi::Button(QStringLiteral("暂不更新"), this);
     btnLayout->addWidget(m_downloadBtn);
     btnLayout->addWidget(m_openBtn);
     btnLayout->addStretch();
