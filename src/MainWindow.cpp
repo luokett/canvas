@@ -1389,6 +1389,7 @@ MainWindow::MainWindow()
     }
 
     m_shellHost->resume();
+    importBundledWallpapers();
     refreshLibrary();
 
 
@@ -1459,6 +1460,33 @@ void MainWindow::importAndApplyPath(const QString &path)
             applySelected();
             return;
         }
+    }
+}
+
+void MainWindow::importBundledWallpapers()
+{
+    // 随发布包一起分发的内置壁纸：放在 exe 旁边的 default-wallpapers/ 里，
+    // 启动时扫一次。不递归子目录 —— 一个子目录按导入规则只会取其中一个媒体文件，
+    // 想要多张就平铺到这一层。
+    // 已经在库里的（id 由路径算出来，稳定）直接跳过：重写一遍会把用户调过的
+    // 缩放/位置/音量盖回去。出问题也不弹窗，内置内容不该挡启动。
+    const QDir root(QDir(QCoreApplication::applicationDirPath())
+                        .filePath(QStringLiteral("default-wallpapers")));
+    if (!root.exists()) return;
+
+    const QFileInfoList entries = root.entryInfoList(
+        QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Readable, QDir::Name);
+    for (const QFileInfo &entry : entries) {
+        if (entry.isFile() && !WallpaperImporter::isSupportedFile(entry.absoluteFilePath())) continue;
+        QString error;
+        const WallpaperItem item = WallpaperImporter::importPath(entry.absoluteFilePath(), &error);
+        if (item.id.isEmpty()) continue;
+        bool known = false;
+        for (const WallpaperItem &existing : m_library.items()) {
+            if (existing.id == item.id) { known = true; break; }
+        }
+        if (known) continue;
+        m_library.addOrUpdate(item);
     }
 }
 
@@ -1870,9 +1898,17 @@ void MainWindow::showSupportDialog()
 void MainWindow::quitApplication()
 {
     m_quitting = true;
-    // 退出前把任务栏等系统界面恢复成默认，避免留下半成品状态。
-    if (m_shellHost) m_shellHost->restoreAll();
+    // 退出前把任务栏等系统界面恢复成原装。任务栏的改动只在 explorer 进程里，
+    // 进程内还原会留残留，所以这一步会连带重建 explorer（约 3 秒）。
+    const bool waitingForShellRestart = m_shellHost && m_shellHost->prepareExit();
     close();
+    if (waitingForShellRestart) {
+        // 托盘图标先收掉，让用户看到的是“已经退了”；进程再多活几秒，
+        // 专门负责确认 explorer 回来没（没回来就手动拉一个）。
+        if (m_trayIcon) m_trayIcon->hide();
+        QTimer::singleShot(3500, qApp, &QApplication::quit);
+        return;
+    }
     QApplication::quit();
 }
 

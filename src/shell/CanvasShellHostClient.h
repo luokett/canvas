@@ -46,6 +46,11 @@ public:
 
     // 把所有改动过的目标恢复成系统默认。
     void restoreAll();
+    // 完全退出前的收尾：任务栏和溢出面板的改动全在 explorer 进程的 XAML 里，
+    // 进程内“猜”还原会留黑块/线条，所以必须让 explorer 重建一次。
+    // 返回 true 表示已经发起了重建 —— 调用方要**晚几秒再真正退出**，
+    // 否则重启后的兵底（explorer 没自己起来就手动拉一个）没人执行，用户会没任务栏。
+    bool prepareExit();
     // 启动时按上次设置恢复。
     void resume();
 
@@ -78,4 +83,5 @@ private:
     quint32 m_overflowMode = 0;
     qint64 m_folderWatcherPid = 0;
     bool m_available = false;
+    bool m_exited = false;
 };

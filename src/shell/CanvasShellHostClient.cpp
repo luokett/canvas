@@ -298,6 +298,34 @@ void ShellHostClient::restoreAll()
     }
 }
 
+bool ShellHostClient::prepareExit()
+{
+    if (m_exited) return false;
+    m_exited = true;
+
+    // 任务栏（index 0 = explorer）和溢出面板的改动全在 explorer 进程的 XAML 里，
+    // 插件那套"还原"只是猜（原始 accent 读不回来，实测会留黑块/线条）。
+    // 所以退出时以"重建 explorer"为准 —— 和用户在系统界面选"系统默认"走同一条路。
+    const bool explorerTouched = m_available
+        && (m_modes.value(0) != static_cast<quint32>(ShellTaskbarMode::System) || m_overflowMode != 0);
+
+    // explorer 不再走进程内还原（反正马上整个重建），只把设置写回系统默认，
+    // 下次启动就是干净状态。restoreAll() 会跳过已经是 System 的目标。
+    if (m_modes.value(0) != static_cast<quint32>(ShellTaskbarMode::System)) {
+        m_modes[0] = static_cast<quint32>(ShellTaskbarMode::System);
+        QSettings().setValue(settingsKey(0), m_modes[0]);
+    }
+    restoreAll();
+
+    if (!explorerTouched) return false;
+
+    // ⚠️ 这里不能像以前那样"发一条脱离的命令就完事"：要么在 cmd 里拼引号（cmd 不认
+    // CRT 那套转义，很容易拼坏），要么丢掉"explorer 没自己起来就手动拉一个"的兜底。
+    // restartExplorer() 里已经有这条兜底，所以改为**让调用方晚几秒再退出**。
+    restartExplorer();
+    return true;
+}
+
 QString ShellHostClient::folderEffectText() const
 {
     // tint **必须中性**（深色 #202020 / 浅色 #F3F3F3）—— **绝对不要用 Windows 强调色**：

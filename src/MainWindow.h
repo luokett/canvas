@@ -43,6 +43,7 @@ public:
     MainWindow();
     ~MainWindow() override;
     void importAndApplyPath(const QString &path);
+    // 发布包里的内置壁纸（exe 旁边 default-wallpapers/），启动时扫一次入库。
 
 protected:
     bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
@@ -58,6 +59,7 @@ private slots:
     void onUpdateCheckFailed(const QString &error);
     void checkForUpdates();
     void importWallpaper();
+    void importBundledWallpapers();
     void importFile();
     void importFolder();
     void importWorkshop();

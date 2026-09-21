@@ -10,7 +10,7 @@
 
 // 版本号由 CMake 的 project(DesktopCanvas VERSION ...) 注入，避免两处写死而不同步。
 #ifndef DESKTOP_CANVAS_VERSION
-#define DESKTOP_CANVAS_VERSION "0.1.0"
+#define DESKTOP_CANVAS_VERSION "1.2.0"
 #endif
 
 // 更新源默认指向 GitHub Releases；构建或联调时可覆盖为自建镜像地址。

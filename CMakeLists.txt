@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DesktopCanvas VERSION 0.1.0 LANGUAGES CXX)
+project(DesktopCanvas VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -149,6 +149,12 @@ target_link_libraries(desktop_canvas PRIVATE
 
 target_include_directories(desktop_canvas PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+# 版本号只写一处：project(DesktopCanvas VERSION ...)。
+# 代码里的宏只是给不经过 CMake 的编辑器索引用的兜底，两边以前会飘。
+target_compile_definitions(desktop_canvas PRIVATE
+    DESKTOP_CANVAS_VERSION="${PROJECT_VERSION}"
 )
 
 if (WIN32)
