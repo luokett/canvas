@@ -10,7 +10,7 @@
 
 // 版本号由 CMake 的 project(DesktopCanvas VERSION ...) 注入，避免两处写死而不同步。
 #ifndef DESKTOP_CANVAS_VERSION
-#define DESKTOP_CANVAS_VERSION "1.2.0"
+#define DESKTOP_CANVAS_VERSION "1.2.1"
 #endif
 
 // 更新源默认指向 GitHub Releases；构建或联调时可覆盖为自建镜像地址。
@@ -118,6 +118,7 @@ void UpdateChecker::check()
                       QStringLiteral("DesktopCanvas/%1").arg(currentVersion()));
     request.setRawHeader("Accept", "application/vnd.github+json");
     request.setRawHeader("X-GitHub-Api-Version", "2022-11-28");
+    request.setTransferTimeout(15000);
 
     QNetworkReply *reply = m_network->get(request);
     connect(reply, &QNetworkReply::finished, this,
@@ -130,8 +131,8 @@ void UpdateChecker::handleGithubReply(QNetworkReply *reply)
 
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (status == 404) {
-        // 仓库还没有发布任何 Release，视为暂无更新。
-        emit noUpdate();
+        // 仓库还没有发布任何 Release：这与“已是最新”不同，交给专门的信号。
+        emit noReleasePublished();
         return;
     }
 
@@ -173,6 +174,7 @@ void UpdateChecker::probeReleasePage()
     QNetworkRequest request{QUrl(QString::fromLatin1(DESKTOP_CANVAS_UPDATE_PAGE))};
     request.setHeader(QNetworkRequest::UserAgentHeader,
                       QStringLiteral("DesktopCanvas/%1").arg(currentVersion()));
+    request.setTransferTimeout(15000);
 
     QNetworkReply *reply = m_network->head(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
@@ -180,7 +182,7 @@ void UpdateChecker::probeReleasePage()
 
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status == 404) {
-            emit noUpdate();
+            emit noReleasePublished();
             return;
         }
         if (reply->error() != QNetworkReply::NoError) {

@@ -19,6 +19,10 @@ namespace RoseUi {
 
 QString styleSheet();
 
+// 项目自带的品牌字体（exe 旁的 fonts/DesktopCanvasBrand.ttf）。
+// 首次调用时加载并缓存；加载失败返回空串，调用方回退到系统字体。
+QString brandFontFamily();
+
 // Comic style glyph drawn in the current rose palette, used for the header
 // settings entry. Rendered at 1x/2x/3x so it stays crisp on scaled displays.
 QIcon settingsIcon(int size);

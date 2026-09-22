@@ -1,7 +1,9 @@
 #include "RoseUi.h"
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QHBoxLayout>
@@ -30,6 +32,27 @@ const QColor kMuted(QStringLiteral("#9aa4b0"));
 // 下拉框画成面板上的凹槽：上暗下亮的反向渐变 + 内侧顶阴影 + 右侧玫瑰色箭头方块。
 
 const QColor kEdgeInk(QStringLiteral("#0b1522"));
+
+// 加载一次就记住：QFontDatabase 在进程内是全局的，重复 addApplicationFont 会
+// 一次次注册同一份字体。
+QString cachedBrandFontFamily()
+{
+    static const QString family = [] {
+        const QStringList candidates = {
+            QCoreApplication::applicationDirPath() + QStringLiteral("/fonts/DesktopCanvasBrand.ttf"),
+            QStringLiteral("D:/VSCODE/字魂荧智 W5.ttf")
+        };
+        for (const QString &path : candidates) {
+            if (!QFileInfo::exists(path)) continue;
+            const int fontId = QFontDatabase::addApplicationFont(path);
+            if (fontId < 0) continue;
+            const QStringList families = QFontDatabase::applicationFontFamilies(fontId);
+            if (!families.isEmpty()) return families.first();
+        }
+        return QString();
+    }();
+    return family;
+}
 
 // 像素风的向下箭头：一格一格画、关掉抗锯齿，边是硬的（用户喜欢这种像素味）。
 // 斜线拆成阶梯，不做平滑 —— 平滑的圆头折线跟按钮那套硬边语言不是一家人。
@@ -441,6 +464,11 @@ void paintBackdropFrame(QPainter &painter, const QRect &area)
 
 namespace RoseUi {
 
+QString brandFontFamily()
+{
+    return cachedBrandFontFamily();
+}
+
 QString styleSheet()
 {
     return QStringLiteral(
@@ -536,9 +564,9 @@ QString styleSheet()
         "QCheckBox{color:#f5dce2;spacing:8px;} QCheckBox::indicator{width:16px;height:16px;border:1px solid #c36f8b;border-radius:3px;background:rgba(195,111,139,22);} QCheckBox::indicator:checked{background:#c36f8b;}"
         // 弹窗外壳：无边框 + 半透明，才能让 QSS 的圆角真正生效。
         "QDialog#roseDialog{background:rgba(15,26,42,250);border-radius:16px;}"
-        "QDialog#roseDialog QLabel#roseMessageText{color:#dfe4ea;font-size:13px;}"
-        "QDialog#roseDialog QLabel#roseMessageText[roseKind='warning']{color:#f0c3cd;}"
-        "QDialog#roseDialog QLabel#updateTitle{color:#f5dce2;font-size:15px;font-weight:700;}"
+        "QDialog#roseDialog QLabel#roseMessageText{color:#e6ebf2;font-size:18px;}"
+        "QDialog#roseDialog QLabel#roseMessageText[roseKind='warning']{color:#f6cdd8;}"
+        "QDialog#roseDialog QLabel#updateTitle{color:#f5dce2;font-size:22px;font-weight:700;}"
     );
 }
 
@@ -575,7 +603,13 @@ void showMessage(QWidget *parent, const QString &title, const QString &text, Mes
     message->setObjectName(QStringLiteral("roseMessageText"));
     message->setWordWrap(true);
     message->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    message->setMinimumWidth(300);
+    message->setMinimumWidth(360);
+    // 放大后的字号 + 项目自带字体；行高靠 QSS 的 line-height 兼顾。
+    QFont bodyFont(message->font());
+    bodyFont.setPixelSize(18);
+    const QString brand = brandFontFamily();
+    if (!brand.isEmpty()) bodyFont.setFamily(brand);
+    message->setFont(bodyFont);
     if (kind == MessageKind::Warning)
         message->setProperty("roseKind", "warning");
     content->addWidget(message);

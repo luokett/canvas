@@ -1427,10 +1427,17 @@ MainWindow::MainWindow()
             this, &MainWindow::onUpdateAvailable);
     connect(m_updateChecker, &UpdateChecker::noUpdate,
             this, &MainWindow::onUpdateUnavailable);
+    connect(m_updateChecker, &UpdateChecker::noReleasePublished,
+            this, &MainWindow::onNoReleasePublished);
     connect(m_updateChecker, &UpdateChecker::checkFailed,
             this, &MainWindow::onUpdateCheckFailed);
     // 启动后静默检查一次：没有更新或检查失败都不打扰用户。
     QTimer::singleShot(3000, m_updateChecker, &UpdateChecker::check);
+    // 运行期间每 6 小时再静默检查一次（静默 = 无更新时不弹窗）。
+    m_updateTimer = new QTimer(this);
+    m_updateTimer->setInterval(6 * 60 * 60 * 1000);
+    connect(m_updateTimer, &QTimer::timeout, m_updateChecker, &UpdateChecker::check);
+    m_updateTimer->start();
 }
 
 MainWindow::~MainWindow()
@@ -2159,6 +2166,7 @@ void MainWindow::onUpdateAvailable(const UpdateInfo &info)
 
 void MainWindow::onUpdateUnavailable()
 {
+    // 静默检测（非手动）时什么都不做，不打扰用户。
     if (!m_manualUpdateCheck) return;
     m_manualUpdateCheck = false;
     if (m_statusLabel) m_statusLabel->setText(QStringLiteral("已是最新版本"));
@@ -2167,12 +2175,21 @@ void MainWindow::onUpdateUnavailable()
                             .arg(UpdateChecker::currentVersion()));
 }
 
+void MainWindow::onNoReleasePublished()
+{
+    if (!m_manualUpdateCheck) return;
+    m_manualUpdateCheck = false;
+    if (m_statusLabel) m_statusLabel->setText(QStringLiteral("暂无发布版本"));
+    RoseUi::showMessage(this, QStringLiteral("检查更新"),
+                        QStringLiteral("该仓库还没有发布任何版本，\n暂时无法比较更新。"));
+}
+
 void MainWindow::onUpdateCheckFailed(const QString &error)
 {
     if (!m_manualUpdateCheck) return;
     m_manualUpdateCheck = false;
     if (m_statusLabel) m_statusLabel->setText(QStringLiteral("检查更新失败"));
     RoseUi::showMessage(this, QStringLiteral("检查更新"),
-                        QStringLiteral("无法获取更新信息：\n%1").arg(error),
+                        QStringLiteral("无法连接更新服务器，请检查网络后重试。\n%1").arg(error),
                         RoseUi::MessageKind::Warning);
 }

@@ -33,6 +33,9 @@ public:
 signals:
     void updateAvailable(const UpdateInfo &info);
     void noUpdate();
+    // 仓库还没有任何 Release（接口返回 404）。它与“已是最新版”是两回事，
+    // 不能粗暴地说成“已是最新”。
+    void noReleasePublished();
     void checkFailed(const QString &error);
 
 private:
@@ -42,9 +45,11 @@ private:
 
     QNetworkAccessManager *m_network = nullptr;
 
-    // 更新源：GitHub Releases，仓库的 Release 即发布渠道。
+    // 更新源：默认指向发布仓库 luokett/canvas_release 的 GitHub Releases。
+    // 仓库在 CMake 里由 DESKTOP_CANVAS_RELEASE_REPO（owner/name）配置；下面的常量
+    // 仅作为不经 CMake 编译时的兜底。
     static constexpr const char *GITHUB_RELEASES_API =
-        "https://api.github.com/repos/luokett/canvas/releases/latest";
+        "https://api.github.com/repos/luokett/canvas_release/releases/latest";
     static constexpr const char *GITHUB_RELEASES_LATEST_PAGE =
-        "https://github.com/luokett/canvas/releases/latest";
+        "https://github.com/luokett/canvas_release/releases/latest";
 };

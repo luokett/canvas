@@ -56,6 +56,7 @@ protected:
 private slots:
     void onUpdateAvailable(const UpdateInfo &info);
     void onUpdateUnavailable();
+    void onNoReleasePublished();
     void onUpdateCheckFailed(const QString &error);
     void checkForUpdates();
     void importWallpaper();
@@ -121,6 +122,7 @@ private:
     WorkshopDownloadService *m_workshopDownloader = nullptr;
     WorkshopMarketDialog *m_workshopMarket = nullptr;
     UpdateChecker *m_updateChecker = nullptr;
+    QTimer *m_updateTimer = nullptr;
     QTimer *m_occlusionTimer = nullptr;
     QTimer *m_trayRetryTimer = nullptr;
     ShellHostClient *m_shellHost = nullptr;

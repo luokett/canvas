@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DesktopCanvas VERSION 1.2.0 LANGUAGES CXX)
+project(DesktopCanvas VERSION 1.2.1 LANGUAGES CXX)
+
+# 更新检查指向的发布仓库（owner/name）。源码仓库 luokett/canvas 只用于开发，
+# 发布版的 Release 安装包放在 luokett/canvas_release；打包其它渠道时用
+# -DDESKTOP_CANVAS_RELEASE_REPO=owner/name 覆盖即可，不用改代码。
+set(DESKTOP_CANVAS_RELEASE_REPO "luokett/canvas_release" CACHE STRING
+    "GitHub owner/name of the repository whose Releases the update checker queries")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -153,8 +159,11 @@ target_include_directories(desktop_canvas PRIVATE
 
 # 版本号只写一处：project(DesktopCanvas VERSION ...)。
 # 代码里的宏只是给不经过 CMake 的编辑器索引用的兜底，两边以前会飘。
+# 更新源指向发布仓库，由 DESKTOP_CANVAS_RELEASE_REPO 决定。
 target_compile_definitions(desktop_canvas PRIVATE
     DESKTOP_CANVAS_VERSION="${PROJECT_VERSION}"
+    DESKTOP_CANVAS_UPDATE_API="https://api.github.com/repos/${DESKTOP_CANVAS_RELEASE_REPO}/releases/latest"
+    DESKTOP_CANVAS_UPDATE_PAGE="https://github.com/${DESKTOP_CANVAS_RELEASE_REPO}/releases/latest"
 )
 
 if (WIN32)
