@@ -83,6 +83,9 @@ private:
     void savePresentation();
     void saveRenderPreferences();
     void saveWebAudio();
+    // 同一张网页壁纸在预览和桌面各有一路 WebView2，都会发声，于是两路声音一前一后
+    // 地互相干扰。这里按“桌面优先”决定哪一路出声。
+    void updateWebAudioOwnership();
     void setupTrayIcon();
     void updateLibraryFilter();
     void updateDesktopLoading(bool active, const QString &message);

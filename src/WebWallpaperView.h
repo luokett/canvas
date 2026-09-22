@@ -26,6 +26,9 @@ public:
     void reloadPage(const QString &path, const QJsonObject &project);
     void setRenderPreferences(int qualityK, int targetFps);
     void setAudioSettings(qreal volume, bool muted);
+    // 音频总开关，独立于 setAudioSettings 的 muted：预览和桌面同时加载同一个网页
+    // 壁纸时，关掉其中一路（通常关预览），避免两路音频一前一后地互相干扰。
+    void setAudioActive(bool active);
     void setPaused(bool paused);
     // 窗口被拖动/遮挡后 WebView2 不一定会自己重画（它是独立合成的），屏上会停在
     // 被拖乱的那一帧。推一次可见性和尺寸逼它重新呈现。
@@ -75,6 +78,8 @@ private:
     int m_targetFps = 60;
     qreal m_audioVolume = 1.0;
     bool m_audioMuted = false;
+    // 该 WebView 当前是否允许发声（由 WallpaperPlayer 按"桌面优先"规则设置）。
+    bool m_audioActive = true;
     bool m_paused = false;
     bool m_remoteMode = false;
     int m_navigationRetries = 0;
@@ -98,8 +103,7 @@ public:
     void reload() {}
     void reloadPage(const QString &, const QJsonObject &) {}
     void setRenderPreferences(int, int) {}
-    void setAudioSettings(qreal, bool) {}
-    void setPaused(bool) {}
+    void setAudioSettings(qreal, bool) {}    void setAudioActive(bool) {}    void setPaused(bool) {}
     void refreshSurface() {}
     void clear() {}
 signals:

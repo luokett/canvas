@@ -558,6 +558,13 @@ void WallpaperPlayer::setWebAudio(qreal volume, bool muted)
     m_webView->setAudioSettings(m_webAudioVolume, muted);
 }
 
+void WallpaperPlayer::setWebAudioActive(bool active)
+{
+    if (m_current.kind != WallpaperKind::Web) return;
+    m_webAudioActive = active;
+    m_webView->setAudioActive(active);
+}
+
 qreal WallpaperPlayer::webAudioVolume() const
 {
     return m_webAudioVolume;

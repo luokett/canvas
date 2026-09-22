@@ -28,6 +28,8 @@ public:
     void setPresentation(const WallpaperItem &item);
     void setRenderPreferences(int qualityK, int targetFps);
     void setWebAudio(qreal volume, bool muted);
+    // 音频总开关：同一张网页壁纸在预览和桌面各有一路时，关掉一路避免两路声音打架。
+    void setWebAudioActive(bool active);
     qreal webAudioVolume() const;
     bool webAudioMuted() const;
     void setNativeVideoHost(void *window);
@@ -98,6 +100,7 @@ private:
     int m_targetFps = 60;
     qreal m_webAudioVolume = 1.0;
     bool m_webAudioMuted = false;
+    bool m_webAudioActive = true;
     bool m_playbackPaused = false;
     bool m_loadingVisible = false;
     // 正处于“拖动/调整窗口”状态（这时候屏幕上盖的是加载层）。

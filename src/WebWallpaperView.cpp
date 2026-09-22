@@ -271,6 +271,12 @@ void WebWallpaperView::setRenderPreferences(int qualityK, int targetFps)
     m_targetFps = targetFps <= 60 ? 60 : targetFps >= 100 ? 100 : 80;
 }
 
+void WebWallpaperView::setAudioActive(bool active)
+{
+    m_audioActive = active;
+    if (m_webView) applyAudioSettings();
+}
+
 void WebWallpaperView::setPaused(bool paused)
 {
     m_paused = paused;
@@ -509,10 +515,11 @@ void WebWallpaperView::applyProjectProperties()
 void WebWallpaperView::applyAudioSettings()
 {
     if (!m_webView) return;
+    const bool muted = m_audioMuted || !m_audioActive;
     ICoreWebView2_8 *audioController = nullptr;
     if (SUCCEEDED(m_webView->QueryInterface(IID_ICoreWebView2_8,
                                              reinterpret_cast<void **>(&audioController))) && audioController) {
-        audioController->put_IsMuted(m_audioMuted ? TRUE : FALSE);
+        audioController->put_IsMuted(muted ? TRUE : FALSE);
         audioController->Release();
     }
     const QString script = QStringLiteral(
@@ -526,7 +533,7 @@ void WebWallpaperView::applyAudioSettings()
         "if(window.wallpaperPropertyListener&&typeof window.wallpaperPropertyListener.applyUserProperties==='function')"
         "window.wallpaperPropertyListener.applyUserProperties({bgmvolume:{value:Math.round(volume*100)},voicevolume:{value:Math.round(volume*100)}});"
         "})(%1,%2);")
-        .arg(QString::number(m_audioVolume, 'f', 4), m_audioMuted ? QStringLiteral("true") : QStringLiteral("false"));
+        .arg(QString::number(m_audioVolume, 'f', 4), muted ? QStringLiteral("true") : QStringLiteral("false"));
     m_webView->ExecuteScript(script.toStdWString().c_str(), new ScriptCompletedHandler());
 }
 

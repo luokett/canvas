@@ -1417,6 +1417,7 @@ MainWindow::MainWindow()
                 m_desktopPlayer->play(item);
                 if (item.kind == WallpaperKind::Video) m_desktopPlayer->hide();
             }
+            updateWebAudioOwnership();
             break;
         }
     });
@@ -1553,6 +1554,7 @@ void MainWindow::selectWallpaper()
     original.offsetX = 0.0;
     original.offsetY = 0.0;
     m_previewPlayer->setPresentation(original);
+    updateWebAudioOwnership();
 }
 
 void MainWindow::applySelected()
@@ -1598,6 +1600,7 @@ void MainWindow::applySelected()
     if (appliedItem.kind == WallpaperKind::Video) m_desktopPlayer->hide();
     else m_desktopPlayer->show();
     QSettings().setValue(QStringLiteral("runtime/activeWallpaperId"), appliedItem.id);
+    updateWebAudioOwnership();
 }
 
 void MainWindow::stopWallpaper()
@@ -1610,6 +1613,19 @@ void MainWindow::stopWallpaper()
                             RoseUi::MessageKind::Warning);
     }
     QSettings().remove(QStringLiteral("runtime/activeWallpaperId"));
+    updateWebAudioOwnership();
+}
+
+// 桌面正在放这张网页壁纸 → 桌面出声、预览静音；否则预览出声。
+// 两个 WebView2 各加载一份页面，所以必须显式地只让一路发声。
+void MainWindow::updateWebAudioOwnership()
+{
+    // 判据用"桌面实际在放什么"，而不是"库里选中了谁"：启动恢复时列表可能还没选中，
+    // 用选中项判断会把正在桌面上跑的那张壁纸的音频误关掉。
+    const bool desktopOwnsAudio = m_desktopHost.isAttached()
+        && m_desktopPlayer && m_desktopPlayer->currentItem().kind == WallpaperKind::Web;
+    if (m_previewPlayer) m_previewPlayer->setWebAudioActive(!desktopOwnsAudio);
+    if (m_desktopPlayer) m_desktopPlayer->setWebAudioActive(desktopOwnsAudio);
 }
 
 void MainWindow::refreshLibrary()
@@ -1754,7 +1770,9 @@ void MainWindow::refreshAfterWindowChange()
         m_previewPlayer->endWindowChange();
         m_previewPlayer->repaint();
     }
-    if (m_desktopPlayer) m_desktopPlayer->refreshPreviewSurface();
+    // 桌面播放器不在这里刷新：它挂在 WorkerW 上，主窗口移动/缩放根本不会扰动它的
+    // WebView2。对它做“缩一半再恢复”的抖动只会在桌面上闪一下（用户报的“软件本体
+    // 移动时壁纸闪烁”），所以只有预览需要收尾。
     repaint();
 }
 
@@ -2116,6 +2134,7 @@ void MainWindow::saveWebAudio()
     if (QSettings().value(QStringLiteral("runtime/activeWallpaperId")).toString() == item.id) {
         m_desktopPlayer->setWebAudio(item.webAudioVolume, item.webAudioMuted);
     }
+    updateWebAudioOwnership();
 }
 
 void MainWindow::checkForUpdates()
