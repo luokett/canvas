@@ -119,7 +119,9 @@ VideoProbe probeVideo(const QString &path)
         }
     }
     IMFMediaType *audioType = nullptr;
-    if (SUCCEEDED(reader->GetNativeMediaType(
+    // reader 可能为 null（MFCreateSourceReaderFromURL 失败时），这里必须判空，
+    // 否则解引用空指针直接崩溃（实测 0xc0000005）。
+    if (reader && SUCCEEDED(reader->GetNativeMediaType(
             MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &audioType))) {
         GUID subtype{};
         if (SUCCEEDED(audioType->GetGUID(MF_MT_SUBTYPE, &subtype))) {
