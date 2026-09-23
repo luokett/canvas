@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QLocalSocket>
 #include <QMediaPlayer>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QStackedLayout>
@@ -286,13 +287,13 @@ WallpaperPlayer::WallpaperPlayer(QWidget *parent) : QWidget(parent)
             [this](QMediaPlayer::Error, const QString &message) { emit videoPlaybackError(message); });
 
     connect(m_webView, &WebWallpaperView::loadFailed, this, [this, layout](const QString &message) {
-        if (m_current.kind != WallpaperKind::Web) return;
+        if (m_current.kind != WallpaperKind::Web && m_current.kind != WallpaperKind::Scene) return;
         hideLoading();
         m_statusView->setText(message);
         layout->setCurrentWidget(m_statusView);
     });
     connect(m_webView, &WebWallpaperView::loadReady, this, [this, layout] {
-        if (m_current.kind == WallpaperKind::Web) {
+        if (m_current.kind == WallpaperKind::Web || m_current.kind == WallpaperKind::Scene) {
             layout->setCurrentWidget(m_webView);
             m_webView->show();
             m_webView->raise();
@@ -304,6 +305,12 @@ WallpaperPlayer::WallpaperPlayer(QWidget *parent) : QWidget(parent)
 void WallpaperPlayer::setProfileName(const QString &name)
 {
     if (m_webView) m_webView->setProfileName(name);
+}
+
+void WallpaperPlayer::pushScenePointer(qreal u, qreal v, int buttons)
+{
+    if (m_current.kind != WallpaperKind::Scene || !m_webView) return;
+    m_webView->pushScenePointer(u, v, buttons);
 }
 
 void WallpaperPlayer::play(const WallpaperItem &item)
@@ -351,6 +358,24 @@ void WallpaperPlayer::play(const WallpaperItem &item)
         m_webView->setAudioSettings(m_webAudioVolume, m_webAudioMuted);
         showLoading(QStringLiteral("正在加载网页壁纸..."));
         m_webView->loadLocalFile(item.entryPath, item.project);
+        return;
+    }
+
+    if (item.kind == WallpaperKind::Scene) {
+        stack->setCurrentWidget(m_webView);
+        m_webView->show();
+        m_webView->raise();
+        m_webView->setRenderPreferences(m_qualityK, m_targetFps);
+        m_webView->setAudioSettings(m_webAudioVolume, m_webAudioMuted);
+        showLoading(QStringLiteral("正在加载场景壁纸..."));
+        // 场景包目录 = entryPath（project.json）所在目录，或 pkg 所在目录。
+        const QFileInfo entry(item.entryPath);
+        QString dir = entry.isDir() ? entry.absoluteFilePath() : entry.absolutePath();
+        if (!QFileInfo::exists(QDir(dir).filePath(QStringLiteral("scene.pkg")))
+            && QFileInfo::exists(QDir(item.sourcePath).filePath(QStringLiteral("scene.pkg")))) {
+            dir = item.sourcePath;
+        }
+        m_webView->loadScene(dir);
         return;
     }
 
@@ -447,24 +472,32 @@ void WallpaperPlayer::setPresentation(const WallpaperItem &item)
 
 void WallpaperPlayer::beginWindowChange()
 {
-    // 只有网页壁纸需要这层遮挡：视频/图片预览都是普通 Qt widget，拖拽时会正常重绘。
-    if (m_current.kind != WallpaperKind::Web) return;
+    // 只有网页/场景壁纸需要这层遮挡：视频/图片预览都是普通 Qt widget，拖拽时会正常重绘。
+    if (m_current.kind != WallpaperKind::Web && m_current.kind != WallpaperKind::Scene) return;
     if (m_windowChanging) return;
     m_windowChanging = true;
-    showLoading(QStringLiteral("正在加载网页壁纸..."));
+    showLoading(QStringLiteral("正在加载壁纸..."));
 }
 
 void WallpaperPlayer::endWindowChange()
 {
     if (!m_windowChanging) return;
     m_windowChanging = false;
-    if (m_current.kind != WallpaperKind::Web) {
+    if (m_current.kind == WallpaperKind::Scene) {
+        // 场景：重新挂载（重新解析 scene.pkg，缓存命中不重下）。
+        const QFileInfo entry(m_current.entryPath);
+        QString dir = entry.isDir() ? entry.absoluteFilePath() : entry.absolutePath();
+        if (!QFileInfo::exists(QDir(dir).filePath(QStringLiteral("scene.pkg")))
+            && QFileInfo::exists(QDir(m_current.sourcePath).filePath(QStringLiteral("scene.pkg")))) {
+            dir = m_current.sourcePath;
+        }
+        m_webView->reloadScene(dir);
+    } else if (m_current.kind == WallpaperKind::Web) {
+        m_webView->reloadPage(m_current.entryPath, m_current.project);
+    } else {
         hideLoading();
         return;
     }
-    // WebView2 被遮住过之后就不会自己恢复呈现了（实测：切可见性 / 抖尺寸 / 刷宿主窗口
-    // 都唤不醒），只能真的重新加载一遍页面。
-    m_webView->reloadPage(m_current.entryPath, m_current.project);
     // 注意：不能等 loadReady 来收这层过渡 —— 重新导航不一定再走一遍那个回调，
     // 等下去就会一直卡在“正在加载”。所以这里无条件收起：页面就算还没画完，
     // 也总比卡着转圈好（它会自己接着加载并在画完后显示出来）。
@@ -476,9 +509,29 @@ void WallpaperPlayer::endWindowChange()
 
 void WallpaperPlayer::refreshPreviewSurface()
 {
-    if (m_current.kind != WallpaperKind::Web || !m_webView) return;
+    if ((m_current.kind != WallpaperKind::Web && m_current.kind != WallpaperKind::Scene) || !m_webView) return;
     if (!m_webView->isVisible()) return;
     m_webView->refreshSurface();
+}
+
+void WallpaperPlayer::mouseMoveEvent(QMouseEvent *event)
+{
+    QWidget::mouseMoveEvent(event);
+    // 场景壁纸：把指针位置推给 WebWallGL（桌面层拿不到鼠标时由 MainWindow 转发）。
+    if (m_current.kind != WallpaperKind::Scene || !m_webView) return;
+    const qreal w = qMax(1, width());
+    const qreal h = qMax(1, height());
+    m_webView->pushScenePointer(event->position().x() / w, event->position().y() / h,
+                                static_cast<int>(event->buttons()));
+}
+
+void WallpaperPlayer::mouseReleaseEvent(QMouseEvent *event)
+{
+    QWidget::mouseReleaseEvent(event);
+    if (m_current.kind != WallpaperKind::Scene || !m_webView) return;
+    const qreal w = qMax(1, width());
+    const qreal h = qMax(1, height());
+    m_webView->pushScenePointer(event->position().x() / w, event->position().y() / h, 0);
 }
 
 void WallpaperPlayer::setNativeVideoHost(void *window)
@@ -512,7 +565,7 @@ void WallpaperPlayer::setPlaybackPaused(bool paused)
 {
     if (m_playbackPaused == paused) return;
     m_playbackPaused = paused;
-    if (m_current.kind == WallpaperKind::Web) {
+    if (m_current.kind == WallpaperKind::Web || m_current.kind == WallpaperKind::Scene) {
         m_webView->setPaused(paused);
         return;
     }
@@ -557,7 +610,7 @@ void WallpaperPlayer::setPlaybackPaused(bool paused)
 
 void WallpaperPlayer::setWebAudio(qreal volume, bool muted)
 {
-    if (m_current.kind != WallpaperKind::Web) return;
+    if (m_current.kind != WallpaperKind::Web && m_current.kind != WallpaperKind::Scene) return;
     m_webAudioVolume = qBound<qreal>(0.0, volume, 1.0);
     m_webAudioMuted = muted;
     m_current.webAudioVolume = m_webAudioVolume;
@@ -567,7 +620,7 @@ void WallpaperPlayer::setWebAudio(qreal volume, bool muted)
 
 void WallpaperPlayer::setWebAudioActive(bool active)
 {
-    if (m_current.kind != WallpaperKind::Web) return;
+    if (m_current.kind != WallpaperKind::Web && m_current.kind != WallpaperKind::Scene) return;
     m_webAudioActive = active;
     m_webView->setAudioActive(active);
 }
@@ -589,6 +642,10 @@ void WallpaperPlayer::showSelectionPreview(const WallpaperItem &item)
     m_renderVideoInRoot = false;
     m_videoView->hide();
     if (item.kind == WallpaperKind::Web) {
+        play(item);
+        return;
+    }
+    if (item.kind == WallpaperKind::Scene) {
         play(item);
         return;
     }

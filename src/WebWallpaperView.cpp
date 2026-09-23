@@ -162,6 +162,31 @@ QString webViewDataDirectory(const QString &profileName)
     return path;
 }
 
+// 场景壁纸的宿主页：由本地 HTTP 服务在 /__scene.html 提供。页内从 /__webwallgl.js
+// 取库（qrc 里的 UMD 副本），用相对基址 httpSource("./") 解析同目录的 scene.pkg。
+// 帧率取 location 查询参数；渲染器自建的 canvas 尺寸随容器（即视图）变化。
+QString webSceneHostPage()
+{
+    return QStringLiteral(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        "<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}"
+        "#stage{position:relative;width:100vw;height:100vh}</style></head>"
+        "<body><div id=\"stage\"></div>"
+        "<script src=\"/__webwallgl.js\"></script>"
+        "<script>(function(){"
+        "var api=window.WebWallGL;if(!api){console.error('WebWallGL missing');return;}"
+        "var fps=parseInt((location.search.match(/[?&]fps=(\\d+)/)||[])[1]||'60',10);"
+        "window.__wp=null;"
+        "api.mount(document.getElementById('stage'),{source:api.httpSource('./'),fps:fps,"
+        "onDiagnostic:function(m,l){if(l==='error')console.error(m);}})"
+        ".then(function(wp){window.__wp=wp;"
+        "window.__dcPushPointer=function(u,v,b){try{wp.pushPointer(u,v,b||0);}catch(e){}};"
+        "window.__dcPause=function(p){try{p?wp.pause():wp.resume();}catch(e){}};"
+        "})"
+        ".catch(function(e){console.error('scene mount failed',e);});"
+        "})();</script></body></html>");
+}
+
 } // namespace
 
 WebWallpaperView::WebWallpaperView(QWidget *parent) : QWidget(parent)
@@ -204,6 +229,7 @@ void WebWallpaperView::loadLocalFile(const QString &path, const QJsonObject &pro
     m_pendingUrl = QUrl();
     m_pendingProject = project;
     m_remoteMode = false;
+    m_sceneMode = false;
     if (m_webView) {
         navigatePendingUrl();
         return;
@@ -217,8 +243,7 @@ void WebWallpaperView::loadLocalFile(const QString &path, const QJsonObject &pro
 
 void WebWallpaperView::loadUrl(const QUrl &url)
 {
-    if (!url.isValid()
-        || (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0
+    if (!url.isValid()        || (url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) != 0
             && url.scheme().compare(QStringLiteral("http"), Qt::CaseInsensitive) != 0)) {
         emit loadFailed(QStringLiteral("Remote URL must use HTTP or HTTPS."));
         return;
@@ -244,6 +269,47 @@ void WebWallpaperView::loadUrl(const QUrl &url)
     if (!m_creatingEnvironment) createEnvironment();
 }
 
+void WebWallpaperView::loadScene(const QString &pkgDir)
+{
+    if (pkgDir.isEmpty() || !QFileInfo::exists(pkgDir)) {
+        emit loadFailed(QStringLiteral("场景包目录不存在：%1").arg(pkgDir));
+        return;
+    }
+    ++m_loadGeneration;
+    m_navigationRetries = 0;
+    m_activeNavigationId = 0;
+    m_readyGeneration = 0;
+    m_expectedNavigationUrl.clear();
+    m_remoteMode = false;
+    m_sceneMode = true;
+    // 复用 Web 管线：entry 指向本地服务的虚拟宿主页（相对该目录解析 scene.pkg）。
+    m_sceneHostPath = QDir(pkgDir).filePath(QStringLiteral("__scene_host__.html"));
+    m_pendingPath = m_sceneHostPath;
+    m_pendingUrl = QUrl();
+    m_pendingProject = {};
+    if (m_webView) {
+        navigatePendingUrl();
+        return;
+    }
+    if (m_environment) {
+        if (!m_creatingController) createController();
+        return;
+    }
+    if (!m_creatingEnvironment) createEnvironment();
+}
+
+void WebWallpaperView::pushScenePointer(qreal u, qreal v, int buttons)
+{
+    if (!m_sceneMode || !m_webView) return;
+    const QString script = QStringLiteral(
+        "(function(){if(typeof window.__dcPushPointer==='function')"
+        "window.__dcPushPointer(%1,%2,%3);})();")
+        .arg(QString::number(qBound<qreal>(0.0, u, 1.0), 'f', 5),
+             QString::number(qBound<qreal>(0.0, v, 1.0), 'f', 5))
+        .arg(buttons);
+    m_webView->ExecuteScript(script.toStdWString().c_str(), new ScriptCompletedHandler());
+}
+
 void WebWallpaperView::reload()
 {
     if (m_webView && m_remoteMode) {
@@ -264,6 +330,17 @@ void WebWallpaperView::reloadPage(const QString &path, const QJsonObject &projec
     m_webView->Navigate(L"about:blank");
     QTimer::singleShot(60, this, [this, path, project] {
         if (m_webView) loadLocalFile(path, project);
+    });
+}
+
+void WebWallpaperView::reloadScene(const QString &pkgDir)
+{
+    if (!m_webView || pkgDir.isEmpty()) return;
+    m_expectedNavigationUrl.clear();
+    m_activeNavigationId = 0;
+    m_webView->Navigate(L"about:blank");
+    QTimer::singleShot(60, this, [this, pkgDir] {
+        if (m_webView) loadScene(pkgDir);
     });
 }
 
@@ -319,6 +396,8 @@ void WebWallpaperView::clear()
     m_pendingProject = {};
     if (m_localServer) m_localServer->close();
     m_servedFolder.clear();
+    m_sceneHostPath.clear();
+    m_sceneMode = false;
     m_modelResolution.clear();
     m_paused = false;
     m_remoteMode = false;
@@ -372,9 +451,35 @@ bool WebWallpaperView::ensureLocalServer(const QString &folder)
 
                     const QUrl requestUrl = QUrl::fromEncoded(fields.at(1));
                     QString relative = requestUrl.path(QUrl::FullyDecoded);
-                    if (relative.isEmpty() || relative == QStringLiteral("/")) relative = QStringLiteral("/index.html");
                     relative.replace('\\', '/');
                     while (relative.startsWith('/')) relative.remove(0, 1);
+                    if (relative.isEmpty()) relative = QStringLiteral("index.html");
+
+                    // 场景壁纸的两个虚拟资源：WebWallGL 库（来自 qrc）与宿主页。
+                    if (relative == QStringLiteral("__webwallgl.js")) {
+                        QFile lib(QStringLiteral(":/third_party/webwallgl.global.min.js"));
+                        if (!lib.open(QIODevice::ReadOnly)) {
+                            socket->write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                            socket->disconnectFromHost();
+                            return;
+                        }
+                        const QByteArray body = lib.readAll();
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\n"
+                                      "Content-Length: " + QByteArray::number(body.size())
+                                      + "\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n");
+                        if (fields.at(0) == "GET") socket->write(body);
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    if (relative == QStringLiteral("__scene.html")) {
+                        const QByteArray body = webSceneHostPage().toUtf8();
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                      "Content-Length: " + QByteArray::number(body.size())
+                                      + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+                        if (fields.at(0) == "GET") socket->write(body);
+                        socket->disconnectFromHost();
+                        return;
+                    }
 
                     const QString root = QFileInfo(servedFolder).canonicalFilePath();
                     const QString cleanRelative = QDir::cleanPath(relative);
@@ -755,6 +860,42 @@ void WebWallpaperView::navigatePendingUrl()
     }
     const QFileInfo entry(m_pendingPath);
     QString folder = entry.absolutePath();
+    if (m_sceneMode) {
+        // 场景壁纸：宿主页在 /__scene.html，scene.pkg 由同目录相对基址解析。
+        if (!ensureLocalServer(folder)) return;
+        m_modelResolution.clear();
+        if (m_controller) {
+            m_controller->put_IsVisible(m_paused ? FALSE : TRUE);
+            updateBounds();
+        }
+        show();
+        raise();
+        const std::wstring sceneUrl = QStringLiteral("http://127.0.0.1:%1/__scene.html?fps=%2")
+                                          .arg(m_localServer->serverPort())
+                                          .arg(m_targetFps)
+                                          .toStdWString();
+        m_expectedNavigationUrl = QString::fromStdWString(sceneUrl);
+        const HRESULT sceneResult = m_webView->Navigate(sceneUrl.c_str());
+        if (FAILED(sceneResult)) {
+            m_expectedNavigationUrl.clear();
+            emit loadFailed(QStringLiteral("场景壁纸导航无法启动（0x%1）。")
+                                .arg(static_cast<quint32>(sceneResult), 8, 16, QLatin1Char('0')));
+            return;
+        }
+        const quint64 sceneGeneration = m_loadGeneration;
+        // 场景包比网页大（解析 + 贴图上传），给更长的超时。
+        QTimer::singleShot(15000, this, [this, sceneGeneration] {
+            if (sceneGeneration != m_loadGeneration || !hasPendingNavigation()
+                || m_readyGeneration == sceneGeneration) return;
+            if (m_navigationRetries < 2) {
+                ++m_navigationRetries;
+                navigatePendingUrl();
+            } else {
+                emit loadFailed(QStringLiteral("场景壁纸加载未完成。"));
+            }
+        });
+        return;
+    }
     QDir projectRoot(folder);
     while (!projectRoot.isRoot() && !QFileInfo::exists(projectRoot.filePath(QStringLiteral("project.json")))) {
         if (!projectRoot.cdUp()) break;

@@ -367,6 +367,20 @@ void DesktopHost::detach()
 
 bool DesktopHost::isAttached() const { return !m_wallpaper.isNull(); }
 
+QRect DesktopHost::attachedGeometry() const
+{
+#ifdef Q_OS_WIN
+    if (!m_wallpaper) return {};
+    const HWND window = reinterpret_cast<HWND>(m_wallpaper->winId());
+    if (!window || !IsWindow(window)) return {};
+    RECT rect{};
+    if (!GetWindowRect(window, &rect)) return {};
+    return QRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+#else
+    return {};
+#endif
+}
+
 bool DesktopHost::isCovered() const
 {
 #ifdef Q_OS_WIN

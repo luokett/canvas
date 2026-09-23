@@ -90,7 +90,6 @@ void WallpaperLibrary::load()
     const QJsonDocument document = QJsonDocument::fromJson(settings.value(QStringLiteral("library/items")).toByteArray());
     for (const QJsonValue &value : document.array()) {
         const WallpaperItem item = fromJson(value.toObject());
-        if (item.kind == WallpaperKind::Scene) continue;
         m_items.append(item);
     }
 }

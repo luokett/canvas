@@ -24,6 +24,13 @@ public:
 
     void loadLocalFile(const QString &path, const QJsonObject &project = {});
     void loadUrl(const QUrl &url);
+    // 场景壁纸（Wallpaper Engine scene.pkg）：内部搭一个 WebWallGL 宿主页，
+    // pkgDir 是包含 scene.pkg 的目录（用本地 HTTP 服务喂给库）。
+    void loadScene(const QString &pkgDir);
+    // 重新挂载场景（窗口被拖动/遮挡后 WebView2 不会自己恢复呈现）。
+    void reloadScene(const QString &pkgDir);
+    // 场景实例指针（场景壁纸才有效）：宿主页面里 pushPointer 用。
+    void pushScenePointer(qreal u, qreal v, int buttons);
     void reload();
     // 重新加载当前本地页面。直接 Navigate 同一个地址经常不会触发导航事件
     // （于是等不到 loadReady、页面也不刷新），所以先退到空白页再导航回来。
@@ -77,6 +84,8 @@ private:
     QUrl m_pendingUrl;
     QJsonObject m_pendingProject;
     QString m_servedFolder;
+    QString m_sceneHostPath;
+    bool m_sceneMode = false;
     QString m_modelResolution;
     int m_requestedQualityK = 2;
     int m_targetFps = 60;
@@ -106,6 +115,9 @@ public:
     void setProfileName(const QString &) {}
     void loadLocalFile(const QString &, const QJsonObject & = {}) {}
     void loadUrl(const QUrl &) {}
+    void loadScene(const QString &) {}
+    void reloadScene(const QString &) {}
+    void pushScenePointer(qreal, qreal, int) {}
     void reload() {}
     void reloadPage(const QString &, const QJsonObject &) {}
     void setRenderPreferences(int, int) {}

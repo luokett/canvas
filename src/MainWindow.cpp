@@ -15,6 +15,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCryptographicHash>
+#include <QCursor>
 #include <QDir>
 #include <QEvent>
 #include <QFileDialog>
@@ -1632,7 +1633,9 @@ void MainWindow::updateWebAudioOwnership()
     // 判据用"桌面实际在放什么"，而不是"库里选中了谁"：启动恢复时列表可能还没选中，
     // 用选中项判断会把正在桌面上跑的那张壁纸的音频误关掉。
     const bool desktopOwnsAudio = m_desktopHost.isAttached()
-        && m_desktopPlayer && m_desktopPlayer->currentItem().kind == WallpaperKind::Web;
+        && m_desktopPlayer
+        && (m_desktopPlayer->currentItem().kind == WallpaperKind::Web
+            || m_desktopPlayer->currentItem().kind == WallpaperKind::Scene);
     if (m_previewPlayer) m_previewPlayer->setWebAudioActive(!desktopOwnsAudio);
     if (m_desktopPlayer) m_desktopPlayer->setWebAudioActive(desktopOwnsAudio);
 }
@@ -1705,6 +1708,17 @@ void MainWindow::updateDesktopOcclusion()
 {
     if (!m_desktopPlayer || !m_desktopHost.isAttached()) return;
     m_desktopHost.syncAttachedGeometry();
+    // 场景壁纸：桌面层拿不到鼠标事件，由这里轮询光标位置推给 WebWallGL（视差/交互）。
+    if (m_desktopPlayer->currentItem().kind == WallpaperKind::Scene) {
+        const QPoint global = QCursor::pos();
+        const QRect geo = m_desktopHost.attachedGeometry();
+        if (geo.width() > 0 && geo.height() > 0) {
+            m_desktopPlayer->pushScenePointer(
+                static_cast<qreal>(global.x() - geo.x()) / geo.width(),
+                static_cast<qreal>(global.y() - geo.y()) / geo.height(),
+                static_cast<int>(QGuiApplication::mouseButtons()));
+        }
+    }
     const bool covered = m_desktopHost.isCovered();
     if (covered != m_occlusionCandidate) {
         m_occlusionCandidate = covered;
@@ -2046,7 +2060,7 @@ void MainWindow::updateDetails(const WallpaperItem *item)
 void MainWindow::updatePresentationControls(const WallpaperItem *item)
 {
     const bool supported = item && (item->kind == WallpaperKind::Image || item->kind == WallpaperKind::Video);
-    const bool isWeb = item && item->kind == WallpaperKind::Web;
+    const bool isWeb = item && (item->kind == WallpaperKind::Web || item->kind == WallpaperKind::Scene);
     const bool hasRenderPreferences = isWeb || (item && item->kind == WallpaperKind::Video);
     m_renderPanel->setVisible(hasRenderPreferences);
     m_presentationPanel->setVisible(supported && item->kind == WallpaperKind::Video);
@@ -2091,7 +2105,8 @@ void MainWindow::saveRenderPreferences()
     settings.setValue(QStringLiteral("runtime/outputFps"), targetFps);
 
     const WallpaperItem *selected = selectedItem();
-    if (!selected || (selected->kind != WallpaperKind::Video && selected->kind != WallpaperKind::Web)) return;
+    if (!selected || (selected->kind != WallpaperKind::Video && selected->kind != WallpaperKind::Web
+                      && selected->kind != WallpaperKind::Scene)) return;
 
     WallpaperItem item = *selected;
     m_previewPlayer->setRenderPreferences(1, targetFps);

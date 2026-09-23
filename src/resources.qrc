@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
         <file>icons/desktop-canvas.svg</file>
+        <file>third_party/webwallgl.global.min.js</file>
     </qresource>
 </RCC>

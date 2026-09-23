@@ -12,6 +12,7 @@ class QAudioOutput;
 class QMediaPlayer;
 class QProcess;
 class QResizeEvent;
+class QMouseEvent;
 class QVideoSink;
 class QLocalSocket;
 class QJsonArray;
@@ -46,6 +47,8 @@ public:
     // 预览都能看到它；mpv 那种原生子窗口会盖住一切 Qt 控件，所以预览不用 mpv。
     void setPreviewOverlay(QWidget *overlay);
     void setPlaybackPaused(bool paused);
+    // 场景壁纸：外部（桌面层）把 0..1 归一化指针推给 WebWallGL。
+    void pushScenePointer(qreal u, qreal v, int buttons);
     void stop();
     const WallpaperItem &currentItem() const;
 
@@ -57,6 +60,9 @@ signals:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
+    // 场景壁纸：把鼠标位置/按键推给 WebWallGL（预览能直接收到；桌面层由 MainWindow 转发）。
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
     void showImage(const QString &path);

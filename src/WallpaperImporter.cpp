@@ -252,8 +252,10 @@ WallpaperItem WallpaperImporter::importPlainFile(const QString &path, QString *e
     }
 
     if (suffix == QStringLiteral("pkg")) {
-        if (error) *error = QStringLiteral("场景壁纸暂不支持，请导入图片或视频。" );
-        return {};
+        // 裸 scene.pkg：entryPath 指向 pkg 本身，播放时用其所在目录。
+        item.kind = WallpaperKind::Scene;
+        item.sourcePath = info.absolutePath();
+        return item;
     }
 
     if (error) *error = QStringLiteral("不支持的文件类型。" );
@@ -314,8 +316,11 @@ WallpaperItem WallpaperImporter::importProjectDirectory(const QString &directory
     item.entryPath = projectEntry.isEmpty() ? QString() : dir.filePath(projectEntry);
 
     if (item.kind == WallpaperKind::Unsupported && QFileInfo::exists(dir.filePath(QStringLiteral("scene.pkg")))) {
-        if (error) *error = QStringLiteral("场景壁纸暂不支持，请导入图片或视频。" );
-        return {};
+        // 有 scene.pkg 但没有可识别 project.json：当裸场景包处理。
+        item.kind = WallpaperKind::Scene;
+        item.entryPath = dir.filePath(QStringLiteral("scene.pkg"));
+        item.sourcePath = directory;
+        return item;
     }
 
     if (item.kind == WallpaperKind::Video) {
@@ -341,8 +346,10 @@ WallpaperItem WallpaperImporter::importProjectDirectory(const QString &directory
     }
 
     if (item.kind == WallpaperKind::Scene) {
-        if (error) *error = QStringLiteral("场景壁纸暂不支持，请导入图片或视频。" );
-        return {};
+        // 场景壁纸：entryPath 保持指向 project.json（导入器已设）；
+        // 渲染由 WebWallGL 完成，pkg 目录在播放时从 entry/source 推出。
+        if (item.entryPath.isEmpty()) item.entryPath = QDir(directory).filePath(QStringLiteral("project.json"));
+        return item;
     }
 
     const QString video = findBestMedia(directory, kVideoSuffixes);
