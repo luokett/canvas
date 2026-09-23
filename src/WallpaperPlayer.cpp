@@ -558,7 +558,8 @@ void WallpaperPlayer::setPreviewOverlay(QWidget *overlay)
 void WallpaperPlayer::setRenderPreferences(int qualityK, int targetFps)
 {
     m_qualityK = qualityK <= 1 ? 1 : qualityK >= 4 ? 4 : 2;
-    m_targetFps = targetFps <= 60 ? 60 : targetFps >= 100 ? 100 : 80;
+    // 0 = 跟随显示器刷新率（不再把上限砍到 100）。
+    m_targetFps = targetFps < 0 ? 0 : (targetFps > 240 ? 240 : targetFps);
 }
 
 void WallpaperPlayer::setPlaybackPaused(bool paused)

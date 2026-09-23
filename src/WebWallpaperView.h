@@ -74,6 +74,10 @@ private:
     void updateBounds();
     void navigatePendingUrl();
     bool hasPendingNavigation() const;
+    // 目标帧率：0 表示跟随显示器刷新率（scene 与 web 共用）。
+    int effectiveTargetFps() const;
+    // 画质档位 -> WebWallGL renderDpr（贴图倍率）。
+    qreal sceneRenderDpr() const;
 
     QLibrary *m_loader = nullptr;
     QTcpServer *m_localServer = nullptr;

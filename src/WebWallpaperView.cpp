@@ -4,8 +4,10 @@
 
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QLibrary>
 #include <QPointer>
+#include <QScreen>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QResizeEvent>
@@ -176,9 +178,12 @@ QString webSceneHostPage()
         "<script>(function(){"
         "var api=window.WebWallGL;if(!api){console.error('WebWallGL missing');return;}"
         "var fps=parseInt((location.search.match(/[?&]fps=(\\d+)/)||[])[1]||'60',10);"
+        "var dpr=parseFloat((location.search.match(/[?&]dpr=([\\d.]+)/)||[])[1]||'0');"
         "window.__wp=null;"
-        "api.mount(document.getElementById('stage'),{source:api.httpSource('./'),fps:fps,"
-        "onDiagnostic:function(m,l){if(l==='error')console.error(m);}})"
+        "var opts={source:api.httpSource('./'),fps:fps,"
+        "onDiagnostic:function(m,l){if(l==='error')console.error(m);}};"
+        "if(dpr>0)opts.renderDpr=dpr;"
+        "api.mount(document.getElementById('stage'),opts)"
         ".then(function(wp){window.__wp=wp;"
         "window.__dcPushPointer=function(u,v,b){try{wp.pushPointer(u,v,b||0);}catch(e){}};"
         "window.__dcPause=function(p){try{p?wp.pause():wp.resume();}catch(e){}};"
@@ -354,7 +359,25 @@ void WebWallpaperView::setAudioSettings(qreal volume, bool muted)
 void WebWallpaperView::setRenderPreferences(int qualityK, int targetFps)
 {
     m_requestedQualityK = qualityK <= 1 ? 1 : qualityK >= 4 ? 4 : 2;
-    m_targetFps = targetFps <= 60 ? 60 : targetFps >= 100 ? 100 : 80;
+    // 0（或负）= 跟随显示器刷新率；不再把上限砍到 100（100Hz 屏应能跑满）。
+    m_targetFps = targetFps < 0 ? 0 : (targetFps > 240 ? 240 : targetFps);
+}
+
+int WebWallpaperView::effectiveTargetFps() const
+{
+    if (m_targetFps > 0) return m_targetFps;
+    if (const QScreen *screen = QGuiApplication::primaryScreen()) {
+        const qreal rate = screen->refreshRate();
+        if (rate > 1.0) return qBound(24, qRound(rate), 240);
+    }
+    return 60;
+}
+
+// 画质档位 -> renderDpr（决定贴图倍率 R）。实测：默认 0 时 R 只有 0.6（发糊），
+// 1.5 时 R=1.0（全分辨率贴图）。
+qreal WebWallpaperView::sceneRenderDpr() const
+{
+    return m_requestedQualityK <= 1 ? 1.0 : (m_requestedQualityK >= 4 ? 2.0 : 1.5);
 }
 
 void WebWallpaperView::setAudioActive(bool active)
@@ -605,7 +628,7 @@ QJsonObject WebWallpaperView::projectProperties() const
                          QJsonObject {{QStringLiteral("value"), m_modelResolution}});
     }
     properties.insert(QStringLiteral("targetfps"),
-                     QJsonObject {{QStringLiteral("value"), m_targetFps}});
+                     QJsonObject {{QStringLiteral("value"), effectiveTargetFps()}});
     return properties;
 }
 
@@ -870,9 +893,10 @@ void WebWallpaperView::navigatePendingUrl()
         }
         show();
         raise();
-        const std::wstring sceneUrl = QStringLiteral("http://127.0.0.1:%1/__scene.html?fps=%2")
+        const std::wstring sceneUrl = QStringLiteral("http://127.0.0.1:%1/__scene.html?fps=%2&dpr=%3")
                                           .arg(m_localServer->serverPort())
-                                          .arg(m_targetFps)
+                                          .arg(effectiveTargetFps())
+                                          .arg(QString::number(sceneRenderDpr(), 'f', 2))
                                           .toStdWString();
         m_expectedNavigationUrl = QString::fromStdWString(sceneUrl);
         const HRESULT sceneResult = m_webView->Navigate(sceneUrl.c_str());
