@@ -1001,6 +1001,7 @@ MainWindow::MainWindow()
     previewLayout->setContentsMargins(0, 0, 0, 0);
     previewLayout->setSpacing(0);
     m_previewPlayer = new WallpaperPlayer(m_previewSurface);
+    m_previewPlayer->setProfileName(QStringLiteral("preview"));
     m_previewPlayer->setMinimumSize(1, 1);
     m_canvasOverlay = new CanvasAdjustOverlay(m_previewSurface);
     m_canvasOverlay->setDisplayAspect(previewAspect);
@@ -1186,6 +1187,7 @@ MainWindow::MainWindow()
 
     
     m_desktopPlayer = new WallpaperPlayer;
+    m_desktopPlayer->setProfileName(QStringLiteral("desktop"));
     m_desktopPlayer->setWindowFlags(Qt::FramelessWindowHint | Qt::Tool);
     m_occlusionTimer = new QTimer(this);
     m_occlusionTimer->setInterval(250);

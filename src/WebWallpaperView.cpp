@@ -151,12 +151,13 @@ using CreateEnvironmentWithOptions = HRESULT(STDAPICALLTYPE *)(
     ICoreWebView2EnvironmentOptions *,
     ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *);
 
-QString webViewDataDirectory(const QWidget *view)
+QString webViewDataDirectory(const QString &profileName)
 {
     const QString base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    // Preview and desktop players are independent WebView2 environments. They cannot
-    // safely initialize against the same user-data folder at the same time.
-    const QString path = QDir(base).filePath(QStringLiteral("webview2/%1").arg(reinterpret_cast<quintptr>(view), 0, 16));
+    // WebView2 不允许两个环境同时初始化同一个 user-data 目录，所以预览 / 桌面 /
+    // 工坊各用一个固定目录。以前用控件指针地址命名，每 new 一个视图就新建一份
+    // 完整的 EBWebView profile（~60MB）且从不清理，C 盘两个月涨了 30+GB。
+    const QString path = QDir(base).filePath(QStringLiteral("webview2/%1").arg(profileName));
     QDir().mkpath(path);
     return path;
 }
@@ -172,6 +173,14 @@ WebWallpaperView::WebWallpaperView(QWidget *parent) : QWidget(parent)
     // area get filled with stale copies of the picture instead of showing it.
     setAttribute(Qt::WA_OpaquePaintEvent);
     setStyleSheet(QStringLiteral("background: #050505;"));
+}
+
+void WebWallpaperView::setProfileName(const QString &name)
+{
+    if (name.isEmpty() || name == m_profileName) return;
+    m_profileName = name;
+    // 目录换了，已建好的环境就属于旧目录；下次加载时重建。
+    if (m_environment) releaseWebView();
 }
 
 WebWallpaperView::~WebWallpaperView()
@@ -590,7 +599,7 @@ void WebWallpaperView::createEnvironment()
         return;
     }
 
-    const std::wstring dataPath = webViewDataDirectory(this).toStdWString();
+    const std::wstring dataPath = webViewDataDirectory(m_profileName).toStdWString();
     m_creatingEnvironment = true;
     const HRESULT result = createEnvironment(nullptr, dataPath.c_str(), nullptr,
                                              new EnvironmentHandler(this, m_loadGeneration));

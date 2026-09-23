@@ -18,6 +18,10 @@ public:
     explicit WebWallpaperView(QWidget *parent = nullptr);
     ~WebWallpaperView() override;
 
+    // WebView2 user-data 目录名（webview2/<name>）。必须固定且同一时刻唯一，
+    // 否则每次 new 视图都会新建一份完整 profile 且从不回收。
+    void setProfileName(const QString &name);
+
     void loadLocalFile(const QString &path, const QJsonObject &project = {});
     void loadUrl(const QUrl &url);
     void reload();
@@ -87,6 +91,7 @@ private:
     quint64 m_controllerGeneration = 0;
     bool m_creatingController = false;
     bool m_creatingEnvironment = false;
+    QString m_profileName = QStringLiteral("web");
     quint64 m_activeNavigationId = 0;
     quint64 m_readyGeneration = 0;
     // 递增序号：resize 连续来时只让最后一次真的去推 WebView2 的尺寸。
@@ -98,6 +103,7 @@ class WebWallpaperView : public QWidget {
     Q_OBJECT
 public:
     explicit WebWallpaperView(QWidget *parent = nullptr) : QWidget(parent) {}
+    void setProfileName(const QString &) {}
     void loadLocalFile(const QString &, const QJsonObject & = {}) {}
     void loadUrl(const QUrl &) {}
     void reload() {}

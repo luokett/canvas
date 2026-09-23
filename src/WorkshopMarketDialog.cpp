@@ -102,6 +102,7 @@ WorkshopMarketDialog::WorkshopMarketDialog(WorkshopDownloadService *downloader,
     layout->addWidget(description);
 
     m_browser = new WebWallpaperView(this);
+    m_browser->setProfileName(QStringLiteral("market"));
     m_browser->setMinimumHeight(410);
     layout->addWidget(m_browser, 1);
 

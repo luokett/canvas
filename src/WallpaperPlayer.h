@@ -23,6 +23,9 @@ class WallpaperPlayer : public QWidget {
     Q_OBJECT
 public:
     explicit WallpaperPlayer(QWidget *parent = nullptr);
+    // 该播放器的固定 WebView2 profile 名（"preview" / "desktop"）。预览与桌面是
+    // 两个独立环境，必须用不同的固定目录，否则会各自新建 profile 且从不清理。
+    void setProfileName(const QString &name);
     void play(const WallpaperItem &item);
     void showSelectionPreview(const WallpaperItem &item);
     void setPresentation(const WallpaperItem &item);

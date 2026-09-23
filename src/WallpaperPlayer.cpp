@@ -301,6 +301,11 @@ WallpaperPlayer::WallpaperPlayer(QWidget *parent) : QWidget(parent)
     });
 }
 
+void WallpaperPlayer::setProfileName(const QString &name)
+{
+    if (m_webView) m_webView->setProfileName(name);
+}
+
 void WallpaperPlayer::play(const WallpaperItem &item)
 {
     stop();
