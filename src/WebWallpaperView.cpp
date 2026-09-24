@@ -287,6 +287,9 @@ void WebWallpaperView::loadScene(const QString &pkgDir)
     m_expectedNavigationUrl.clear();
     m_remoteMode = false;
     m_sceneMode = true;
+    m_lastPointerU = -1.0;
+    m_lastPointerV = -1.0;
+    m_lastPointerButtons = -1;
     // 复用 Web 管线：entry 指向本地服务的虚拟宿主页（相对该目录解析 scene.pkg）。
     m_sceneHostPath = QDir(pkgDir).filePath(QStringLiteral("__scene_host__.html"));
     m_pendingPath = m_sceneHostPath;
@@ -306,6 +309,13 @@ void WebWallpaperView::loadScene(const QString &pkgDir)
 void WebWallpaperView::pushScenePointer(qreal u, qreal v, int buttons)
 {
     if (!m_sceneMode || !m_webView) return;
+    // 高频调用（~60Hz）：位置/按键没变就不必再往 JS 里推一次。
+    if (qFuzzyCompare(u + 1.0, m_lastPointerU + 1.0)
+        && qFuzzyCompare(v + 1.0, m_lastPointerV + 1.0)
+        && buttons == m_lastPointerButtons) return;
+    m_lastPointerU = u;
+    m_lastPointerV = v;
+    m_lastPointerButtons = buttons;
     const QString script = QStringLiteral(
         "(function(){if(typeof window.__dcPushPointer==='function')"
         "window.__dcPushPointer(%1,%2,%3);})();")

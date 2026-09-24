@@ -1195,6 +1195,12 @@ MainWindow::MainWindow()
     m_occlusionTimer->setInterval(250);
     connect(m_occlusionTimer, &QTimer::timeout, this, &MainWindow::updateDesktopOcclusion);
     m_occlusionTimer->start();
+    // 场景壁纸的视差跟随鼠标：必须高频率（~60Hz）推指针，挂在 250ms 的遮挡定时器上
+    // 只有 4Hz，鼠标微动会明显发钝。这里单独一条高频定时器。
+    m_scenePointerTimer = new QTimer(this);
+    m_scenePointerTimer->setInterval(16);
+    connect(m_scenePointerTimer, &QTimer::timeout, this, &MainWindow::pushScenePointerFromCursor);
+    m_scenePointerTimer->start();
     m_workshopDownloader = new WorkshopDownloadService(this);
     m_workshopMarket = new WorkshopMarketDialog(m_workshopDownloader, this);
     connect(m_workshopMarket, &WorkshopMarketDialog::wallpaperReady,
@@ -1705,21 +1711,23 @@ void MainWindow::updateDesktopLoading(bool active, const QString &message)
     }
 }
 
+void MainWindow::pushScenePointerFromCursor()
+{
+    if (!m_desktopPlayer || !m_desktopHost.isAttached()) return;
+    if (m_desktopPlayer->currentItem().kind != WallpaperKind::Scene) return;
+    const QRect geo = m_desktopHost.attachedGeometry();
+    if (geo.width() <= 0 || geo.height() <= 0) return;
+    const QPoint global = QCursor::pos();
+    m_desktopPlayer->pushScenePointer(
+        static_cast<qreal>(global.x() - geo.x()) / geo.width(),
+        static_cast<qreal>(global.y() - geo.y()) / geo.height(),
+        static_cast<int>(QGuiApplication::mouseButtons()));
+}
+
 void MainWindow::updateDesktopOcclusion()
 {
     if (!m_desktopPlayer || !m_desktopHost.isAttached()) return;
     m_desktopHost.syncAttachedGeometry();
-    // 场景壁纸：桌面层拿不到鼠标事件，由这里轮询光标位置推给 WebWallGL（视差/交互）。
-    if (m_desktopPlayer->currentItem().kind == WallpaperKind::Scene) {
-        const QPoint global = QCursor::pos();
-        const QRect geo = m_desktopHost.attachedGeometry();
-        if (geo.width() > 0 && geo.height() > 0) {
-            m_desktopPlayer->pushScenePointer(
-                static_cast<qreal>(global.x() - geo.x()) / geo.width(),
-                static_cast<qreal>(global.y() - geo.y()) / geo.height(),
-                static_cast<int>(QGuiApplication::mouseButtons()));
-        }
-    }
     const bool covered = m_desktopHost.isCovered();
     if (covered != m_occlusionCandidate) {
         m_occlusionCandidate = covered;

@@ -90,6 +90,9 @@ private:
     QString m_servedFolder;
     QString m_sceneHostPath;
     bool m_sceneMode = false;
+    qreal m_lastPointerU = -1.0;
+    qreal m_lastPointerV = -1.0;
+    int m_lastPointerButtons = -1;
     QString m_modelResolution;
     int m_requestedQualityK = 2;
     int m_targetFps = 60;

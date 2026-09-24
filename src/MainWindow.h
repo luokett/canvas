@@ -91,6 +91,8 @@ private:
     void updateLibraryFilter();
     void updateDesktopLoading(bool active, const QString &message);
     void updateDesktopOcclusion();
+    // 场景壁纸：高频率把光标位置推给 WebWallGL（视差跟随鼠标；桌面层拿不到鼠标事件）。
+    void pushScenePointerFromCursor();
 
     WallpaperLibrary m_library;
     DesktopHost m_desktopHost;
@@ -124,6 +126,7 @@ private:
     UpdateChecker *m_updateChecker = nullptr;
     QTimer *m_updateTimer = nullptr;
     QTimer *m_occlusionTimer = nullptr;
+    QTimer *m_scenePointerTimer = nullptr;
     QTimer *m_trayRetryTimer = nullptr;
     ShellHostClient *m_shellHost = nullptr;
     QActionGroup *m_taskbarModeActions = nullptr;
