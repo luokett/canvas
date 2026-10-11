@@ -147,6 +147,20 @@ WallpaperKind kindFromProjectType(const QString &type)
     return WallpaperKind::Unsupported;
 }
 
+// 从 project.json 的 general.properties 抽出每个属性的定义值（value 字段）。
+// 面板据此生成控件；未设过的属性以作者默认值起步。
+QJsonObject sceneDefaultProperties(const QJsonObject &project)
+{
+    QJsonObject result;
+    const QJsonObject definitions = project.value(QStringLiteral("general")).toObject()
+                                        .value(QStringLiteral("properties")).toObject();
+    for (auto it = definitions.constBegin(); it != definitions.constEnd(); ++it) {
+        const QJsonValue value = it.value().toObject().value(QStringLiteral("value"));
+        if (!value.isUndefined() && !value.isNull()) result.insert(it.key(), value);
+    }
+    return result;
+}
+
 QString firstExisting(const QStringList &paths)
 {
     for (const QString &path : paths) {
@@ -349,6 +363,7 @@ WallpaperItem WallpaperImporter::importProjectDirectory(const QString &directory
         // 场景壁纸：entryPath 保持指向 project.json（导入器已设）；
         // 渲染由 WebWallGL 完成，pkg 目录在播放时从 entry/source 推出。
         if (item.entryPath.isEmpty()) item.entryPath = QDir(directory).filePath(QStringLiteral("project.json"));
+        item.sceneProperties = sceneDefaultProperties(item.project);
         return item;
     }
 

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <thread>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -43,6 +45,18 @@ void writeDesktopRegistryValue(const wchar_t *name, const QString &value)
     RegCloseKey(desktopKey);
 }
 
+// 广播"桌面壁纸变了"。SPIF_SENDCHANGE 是同步广播，会挨个等所有顶层窗口处理完
+// WM_SETTINGCHANGE 才返回，桌面上窗口一多就卡好几秒。这里自己用后台线程发：
+// 发送本身是异步投递，不阻塞 UI 线程。
+void broadcastWallpaperChangeAsync()
+{
+    std::thread([] {
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0,
+                            reinterpret_cast<LPARAM>(L"Desktop"), SMTO_ABORTIFHUNG,
+                            200, nullptr);
+    }).detach();
+}
+
 QString previousWallpaperFromHistory()
 {
     HKEY historyKey = nullptr;
@@ -72,7 +86,8 @@ QString previousWallpaperFromHistory()
 
 struct WallpaperHost {
     HWND parent = nullptr;
-    HWND insertAfter = HWND_TOP;
+    // 壁纸默认沉到宿主最底层；置顶会盖住桌面图标和所有普通窗口。
+    HWND insertAfter = HWND_BOTTOM;
 };
 
 WallpaperHost findWallpaperHost()
@@ -122,7 +137,7 @@ WallpaperHost findWallpaperHost()
         }
         return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
-    if (search.window) return {search.window, HWND_TOP};
+    if (search.window) return {search.window, HWND_BOTTOM};
 
     // Some Explorer layouts expose the background WorkerW only as a child of
     // Progman. Retain that fallback, but reject unusable zero-sized hosts at
@@ -132,19 +147,23 @@ WallpaperHost findWallpaperHost()
         if (GetClientRect(worker, &client)
             && client.right - client.left >= 320
             && client.bottom - client.top >= 200) {
-            return {worker, HWND_TOP};
+            return {worker, HWND_BOTTOM};
         }
     }
 
     // Fallback for Explorer layouts without the generated WorkerW.
+    // 壁纸必须压在宿主的最底层：这里曾经用 HWND_TOP，只要拿不到图标层句柄
+    // （SysListView32 在部分 Explorer 布局下不存在）就会把全屏壁纸放到兄弟窗口
+    // 最上面，盖住桌面图标和所有窗口。图标层只是"更靠下"的参照物，拿不到时
+    // 直接沉底即可，不必退化成置顶。
     if (shellView.view) {
         if (const HWND icons = FindWindowExW(shellView.view, nullptr, L"SysListView32", nullptr)) {
             return {shellView.view, icons};
         }
-        return {shellView.view, HWND_TOP};
+        return {shellView.view, HWND_BOTTOM};
     }
 
-    return {progman, HWND_TOP};
+    return {progman, HWND_BOTTOM};
 }
 
 bool isShellSurface(HWND window)
@@ -234,6 +253,13 @@ bool DesktopHost::attach(QWidget *wallpaper)
     m_wallpaper = wallpaper;
     m_workerWindow = host.parent;
     m_insertAfter = host.insertAfter;
+    // 挂载后立刻把 Qt 侧的几何对齐到宿主大小，否则它会用默认尺寸（200x100）
+    // 覆盖 SetWindowPos 的结果，导致壁纸只渲染在一小块区域。
+    RECT hostClient{};
+    if (GetClientRect(reinterpret_cast<HWND>(host.parent), &hostClient)) {
+        wallpaper->setGeometry(0, 0, hostClient.right - hostClient.left,
+                               hostClient.bottom - hostClient.top);
+    }
     wallpaper->show();
     if (syncAttachedGeometry()) return true;
 
@@ -273,9 +299,13 @@ bool DesktopHost::setStaticImage(const QString &path)
     writeDesktopRegistryValue(L"TileWallpaper", QStringLiteral("0"));
 
     const std::wstring imagePath = path.toStdWString();
-    return SystemParametersInfoW(kSetDesktopWallpaper, 0,
-                                 const_cast<wchar_t *>(imagePath.c_str()),
-                                 SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) == TRUE;
+    // 同 restoreSystemWallpaper：SPIF_SENDCHANGE 的同步广播能卡住 UI 好几秒，
+    // 这里只落盘 + 生效，广播交给后台线程。
+    const bool applied = SystemParametersInfoW(kSetDesktopWallpaper, 0,
+                                               const_cast<wchar_t *>(imagePath.c_str()),
+                                               SPIF_UPDATEINIFILE) == TRUE;
+    broadcastWallpaperChangeAsync();
+    return applied;
 #else
     Q_UNUSED(path)
     return false;
@@ -298,9 +328,14 @@ bool DesktopHost::restoreSystemWallpaper()
     }
 
     const std::wstring originalPath = path.toStdWString();
+    // SPIF_SENDCHANGE 会让 SPI 同步给所有顶层窗口广播 WM_SETTINGCHANGE 并等它们返回，
+    // 桌面上窗口一多就要好几秒 —— 实测同一台机器从 1.1 秒到 5.7 秒不等，期间 UI 线程
+    // 完全卡死（用户点"停止壁纸"后软件拖不动）。拆成两步：这里只落盘 + 让壁纸立即换掉
+    // （SPIF_UPDATEINIFILE 本身很快），广播丢到后台线程去发，卡不到界面。
     const bool restored = SystemParametersInfoW(kSetDesktopWallpaper, 0,
                                                 const_cast<wchar_t *>(originalPath.c_str()),
-                                                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) == TRUE;
+                                                SPIF_UPDATEINIFILE) == TRUE;
+    broadcastWallpaperChangeAsync();
     if (restored && hasCapturedOriginal) {
         settings.remove(QStringLiteral("runtime/originalWallpaperPath"));
         settings.remove(QStringLiteral("runtime/originalWallpaperStyle"));
@@ -339,11 +374,36 @@ bool DesktopHost::syncAttachedGeometry()
         && current.right == bottomRight.x && current.bottom == bottomRight.y;
     if (geometryMatches) return true;
 
-    const HWND insertAfter = m_insertAfter
-        ? reinterpret_cast<HWND>(m_insertAfter) : HWND_TOP;
+    // insertAfter 是挂载时抓到的图标层句柄，Explorer 重建桌面后会失效。
+    // SetWindowPos 遇到无效的 hWndInsertAfter 会整体失败（连尺寸都不设），
+    // 表现就是壁纸卡在最初的小窗口尺寸上，所以这里必须先校验再降级。
+    // 降级目标是 HWND_BOTTOM 而不是 HWND_TOP：全屏壁纸一旦置顶就会盖住桌面
+    // 图标和所有普通窗口，沉底才是壁纸该有的层级。
+    HWND insertAfter = m_insertAfter
+        ? reinterpret_cast<HWND>(m_insertAfter) : HWND_BOTTOM;
+    const bool insertAfterValid = (insertAfter == HWND_TOP || insertAfter == HWND_BOTTOM
+        || insertAfter == HWND_TOPMOST || insertAfter == HWND_NOTOPMOST)
+        ? true : (IsWindow(insertAfter) != FALSE);
+    if (!insertAfterValid) {
+        m_insertAfter = nullptr;
+        insertAfter = HWND_BOTTOM;
+    }
+
     const UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED
         | (IsWindowVisible(window) ? SWP_SHOWWINDOW : 0);
-    SetWindowPos(window, insertAfter, 0, 0, width, height, flags);
+    if (!SetWindowPos(window, insertAfter, 0, 0, width, height, flags)) {
+        // Z 序操作仍可能被拒（例如 insertAfter 同属别的进程且正被销毁）。
+        // 尺寸和位置比层级重要得多：放弃调整 Z 序再试一次，保证壁纸铺满桌面。
+        SetWindowPos(window, nullptr, 0, 0, width, height, flags | SWP_NOZORDER);
+    }
+
+    // SetWindowPos 只改了 Win32 那一侧。这是个 Qt 窗口，Qt 自己也缓存了一份几何值：
+    // 一旦它认为尺寸变了（比如控件重新布局、窗口被显示/隐藏），就会用那份缓存把
+    // 窗口打回默认大小（实测 200x100），于是 WebView2 的容器缩成一小块，场景壁纸
+    // 只画在那块上。这里把 Qt 侧的几何一起对齐，避免两边打架。
+    if (m_wallpaper) {
+        m_wallpaper->setGeometry(0, 0, width, height);
+    }
     return true;
 #else
     return false;

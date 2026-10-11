@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPaintEvent>
@@ -136,37 +137,187 @@ QFont comicFont(int pointSize)
     return QFont(family, pointSize, QFont::Black);
 }
 
-void paintWarningTape(QPainter &painter, const QRectF &area,
-                      const QString &text, qreal angle)
+// 一条"赛博故障带"：横贯长条专用的画法，语汇直接取自主界面本身。
+//
+// 为什么不是胶带：主界面的视觉语言是**墨蓝底 + 玫瑰描边 + 灯管细线 + 边框上那排
+// 8px 斜切口**（见 paintBackdropFrame 里那 26 道斜线）+ 低 alpha 的堆叠。一条 24px
+// 高的实心粉块压上去，不管叠多少层立体都像"贴了张纸"——用户连着说了好几轮
+// "太难看""质感还差一点""风格太古了"，最后一句点破：「和app风格一致，赛博故障带
+// 风格半透明」。问题从来不是立体感不够，是**语汇不对**。
+//
+// 所以这里拆掉实心底，改成一串"灯管 + 故障格"：
+//   ① 极透的墨底 —— 背景要真的透得出来，只用来压住对比、保证字读得清；
+//   ② 上下两道玫瑰灯管（细实线 + 内侧柔光）—— 条子靠这两条线"立起来"，不靠实心块；
+//   ③ 斜切故障格 —— 跟边框那排斜切口同一形状，但只有少数几格是亮的，相位推着它
+//      横向走，做出"信号在传输但有点坏"的动感；
+//   ④ 扫描线小点 —— 主界面 tile 上那排点阵的同款，给平的地方一点织物感。
+void paintGlitchBand(QPainter &painter, const QRectF &tape, qreal height, qreal phase)
+{
+    painter.setPen(Qt::NoPen);
+
+    // ① 极透的墨底。中间比两头更透（两头要压住灯的起点/终点，中间让画面透上来）。
+    QLinearGradient base(QPointF(tape.left(), tape.top()), QPointF(tape.left(), tape.bottom()));
+    base.setColorAt(0.0, QColor(kInk.red(), kInk.green(), kInk.blue(), 150));
+    base.setColorAt(0.5, QColor(kInk.red(), kInk.green(), kInk.blue(), 96));
+    base.setColorAt(1.0, QColor(kInk.red(), kInk.green(), kInk.blue(), 150));
+    painter.setBrush(base);
+    painter.drawRect(tape);
+
+    // ③ 斜切故障格：和边框装饰同一形状（8px 宽的平行四边形）。只有少数几格是亮的，
+    //    而且是"整块亮/整块暗"，不是渐变 —— 故障信号就是这样一段一段断掉的。
+    //    亮暗用格子下标的哈希决定，避免整条同步明灭（同步闪读起来像进度条）。
+    //
+    //    格子只占条高的中间 ~64%，上下给灯管让出位置。早先铺满整个条高的时候，
+    //    一整条读起来像"粉白相间的色块"而不是"信号在闪"（放大 4 倍看的）。
+    const qreal cell = 8.0;
+    const qreal gap = 22.0;
+    const qreal glide = phase * gap;
+    const qreal cellTop = tape.top() + height * 0.18;
+    const qreal cellBottom = tape.bottom() - height * 0.18;
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    for (qreal x = tape.left() - gap; x < tape.right() + gap; x += gap) {
+        const qreal sx = x + glide;
+        const int index = static_cast<int>(std::floor((x - tape.left()) / gap));
+        const int hash = static_cast<int>((static_cast<unsigned>(index) * 2654435761u) >> 28);
+        if (hash > 5) continue;   // 约 1/3 的格子亮
+        QPolygonF tick;
+        tick << QPointF(sx, cellTop)
+             << QPointF(sx + cell, cellTop)
+             << QPointF(sx + cell - cell * 0.45, cellBottom)
+             << QPointF(sx - cell * 0.45, cellBottom);
+        // alpha 压低：故障格是"微微亮"，不是实心块。60+hash*12 在 24px 的条上太实。
+        painter.setBrush(QColor(kRose.red(), kRose.green(), kRose.blue(), 44 + hash * 9));
+        painter.drawPolygon(tick);
+    }
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    // ④ 扫描线小点：主界面 tile 上那排点阵的同款。
+    painter.setBrush(QColor(kLight.red(), kLight.green(), kLight.blue(), 46));
+    for (qreal x = tape.left() + 6.0; x < tape.right(); x += 7.0) {
+        painter.drawEllipse(QPointF(x, tape.center().y()), 0.7, 0.7);
+    }
+
+    // ② 上下两道玫瑰灯管 —— "立体感"的真正来源。不是明暗渐变（那是实心块的画法），
+    //    而是两条发光的边：一条细实线 + 一道很窄的内侧柔光。灯管在暗背景上会"晕开"，
+    //    条子就有了厚度，同时中间还是透的。
+    const qreal tube = qMax<qreal>(1.3, height * 0.062);
+    for (int edge = 0; edge < 2; ++edge) {
+        const bool top = (edge == 0);
+        const qreal y = top ? tape.top() + tube * 0.5 : tape.bottom() - tube * 0.5;
+
+        QLinearGradient halo(top ? QPointF(tape.left(), tape.top())
+                                 : QPointF(tape.left(), tape.bottom()),
+                             top ? QPointF(tape.left(), tape.top() + height * 0.42)
+                                 : QPointF(tape.left(), tape.bottom() - height * 0.42));
+        halo.setColorAt(0.0, QColor(kRose.red(), kRose.green(), kRose.blue(), top ? 120 : 92));
+        halo.setColorAt(1.0, QColor(kRose.red(), kRose.green(), kRose.blue(), 0));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(halo);
+        painter.drawRect(QRectF(tape.left(),
+                                top ? tape.top() : tape.bottom() - height * 0.42,
+                                tape.width(), height * 0.42));
+
+        painter.setPen(QPen(QColor(kLight.red(), kLight.green(), kLight.blue(),
+                                   top ? 210 : 150),
+                            tube, Qt::SolidLine, Qt::FlatCap));
+        painter.drawLine(QPointF(tape.left(), y), QPointF(tape.right(), y));
+    }
+
+    // 上下各一道极窄的墨色收口：没有它，灯管会跟壁纸的亮部糊在一起，条子找不到边。
+    painter.setPen(QPen(QColor(kInk.red(), kInk.green(), kInk.blue(), 130), 1.0));
+    painter.drawLine(QPointF(tape.left(), tape.top() + 0.5),
+                     QPointF(tape.right(), tape.top() + 0.5));
+    painter.drawLine(QPointF(tape.left(), tape.bottom() - 0.5),
+                     QPointF(tape.right(), tape.bottom() - 0.5));
+}
+
+// phase：[0,1) 的滚动相位，乘到斜纹间距上就是横向偏移；0 = 静止（主界面那些牌子用）。
+void paintWarningTapeImpl(QPainter &painter, const QRectF &area,
+                          const QString &text, qreal angle, qreal phase = 0.0)
 {
     if (area.width() < 18 || area.height() < 5) return;
+
+    // 主界面边框上那几块牌子是「短而高」的（188x24、214x24、300x28，宽高比 8~13:1），
+    // 斜纹间距按条高算就很好看。同一条画法拉成横贯整个预览的长条（900x24，宽高比
+    // 37:1）会直接崩：间距 height*2.2 只有 50px 不到，斜纹被切成一层碎块，远看是
+    // 摩尔纹。用户的原话是"太粗了，也很粗糙，没质感"。所以长条单独一套参数。
+    const bool longStrip = area.width() > 520.0;
+
     painter.save();
     painter.translate(area.center());
     painter.rotate(angle);
     const QRectF tape(-area.width() / 2.0, -area.height() / 2.0,
                       area.width(), area.height());
+
     painter.setClipRect(tape);
-    painter.setBrush(kRose);
-    painter.setPen(QPen(kInk, 1.2));
-    painter.drawRect(tape);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(245, 220, 226, 190));
-    for (qreal x = tape.left() - tape.height(); x < tape.right(); x += qMax<qreal>(12.0, tape.height() * 2.2)) {
-        QPolygonF stripe;
-        stripe << QPointF(x, tape.top())
-               << QPointF(x + tape.height() * 0.72, tape.top())
-               << QPointF(x + tape.height() * 0.12, tape.bottom())
-               << QPointF(x - tape.height() * 0.60, tape.bottom());
-        painter.drawPolygon(stripe);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    if (longStrip) {
+        // 长条：赛博故障带（见 paintGlitchBand 的说明）。
+        paintGlitchBand(painter, tape, area.height(), phase);
+    } else {
+        // 短牌（主界面边框上那几块）：保持原来的实心胶带样式，一个字都不改。
+        painter.setBrush(kRose);
+        painter.setPen(QPen(kInk, 1.2));
+        painter.drawRect(tape);
+        painter.setPen(Qt::NoPen);
+
+        painter.setBrush(QColor(245, 220, 226, 190));
+        const qreal step = qMax<qreal>(12.0, tape.height() * 2.2);
+        const qreal stripeWidth = tape.height() * 0.72;
+        for (qreal x = tape.left() - tape.height() - step; x < tape.right(); x += step) {
+            QPolygonF stripe;
+            stripe << QPointF(x, tape.top())
+                   << QPointF(x + stripeWidth, tape.top())
+                   << QPointF(x + stripeWidth - tape.height() * 0.60, tape.bottom())
+                   << QPointF(x - tape.height() * 0.60, tape.bottom());
+            painter.drawPolygon(stripe);
+        }
     }
+
     if (!text.isEmpty()) {
-        painter.setPen(kInk);
-        painter.setFont(comicFont(qMax(6, static_cast<int>(area.height() * 0.56))));
-        painter.drawText(tape.adjusted(3, 0, -3, 0), Qt::AlignCenter, text);
+        // 文字按比例估字号是不行的：comicFont 是 Black 字重的 Comic Sans MS，实际
+        // ascent+descent 比字号本身大不少。之前 height*0.56 在 32px 的条上给出 18pt
+        // 的字，字高把整条顶满，上下被 clipRect 切掉一截，远看就是一道糊痕（离线预览
+        // 逐像素量过：条底部整行都是文字墨色，就是被切下来的笔画）。
+        //
+        // 改成按**字体度量**反推：先取基准字号量出真实字高，再按条高缩放，
+        // 保证实际字高落在条高的 72% 以内，永远切不到。
+        QFont font = comicFont(10);
+        const qreal unit = QFontMetricsF(font).height();
+        if (unit > 0.0) {
+            const qreal pointSize = qBound<qreal>(6.0, 10.0 * (area.height() * 0.72) / unit,
+                                                  area.height() * 0.60);
+            font.setPointSizeF(pointSize);
+        }
+        painter.setFont(font);
+        // 文字用**浅色 + 墨色描边**，而不是直接用墨色字。墨字压在玫瑰底上对比太低，
+        // 在 24px 的条上糊成一片（用户："太太太难看了"）；浅字又被浅斜纹吃掉。
+        // 带一圈墨边的浅字两头都立得住，也跟应用里其它文字的处理一致。
+        const qreal sidePadding = longStrip ? qMax<qreal>(8.0, area.height() * 0.30) : 4.0;
+        const QRectF textArea = tape.adjusted(sidePadding, 0, -sidePadding, 0);
+        QPainterPath path;
+        path.addText(QPointF(0, 0), font, text);
+        const QRectF bounds = path.boundingRect();
+        path.translate(textArea.center().x() - bounds.center().x(),
+                       textArea.center().y() - bounds.center().y());
+
+        // 文字怎么压住背景 —— 试错记录，别再走回头路：
+        //   1) 圆角墨色**牌子**垫底：硬边矩形在条子中间"挖"出一块深色方板，把上下灯管
+        //      都截断，看着像贴了张名片（用户截图里那个 bug）。
+        //   2) **双层同形笔画**（外圈很粗的墨色描边当底）：中文小字号下，向外糊出去的
+        //      笔画会把字腔全部填死，整串字并成一坨墨块。离线预览量过：文字区平均亮度
+        //      掉到 40.5，等于一块黑斑。
+        //   3) 粗墨描边（字高的 16%）：同一回事，字腔还是糊。
+        // 定案：**只画浅色字形，不加任何描边**，靠字色本身和条子的墨底拉开对比。
+        // 条子的底是 alpha 96~150 的墨蓝，浅粉字压上去对比足够（实测底下亮部/暗部
+        // 都能读清），而字腔一个像素都不会被吃掉 —— 小字号下这是唯一干净的做法。
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(QStringLiteral("#f8e7ec")));
+        painter.drawPath(path);
     }
     painter.restore();
 }
-
 void paintTitlePlate(QPainter &painter, const QRectF &area, const QString &text,
                      qreal angle = -2.0)
 {
@@ -308,7 +459,7 @@ void paintPanelDetail(QPainter &painter, const QRect &bounds, bool drawBottomTap
 
     if (drawBottomTape && bounds.width() >= 150 && bounds.height() >= 54) {
         const qreal bandWidth = qBound(34.0, bounds.width() * 0.16, 78.0);
-        paintWarningTape(painter, QRectF(outer.right() - bandWidth - 16,
+        paintWarningTapeImpl(painter, QRectF(outer.right() - bandWidth - 16,
                                          outer.bottom() - 11, bandWidth, 6), {}, 0.0);
     }
     painter.restore();
@@ -374,7 +525,7 @@ void paintRoseTile(QPainter &painter, const QRectF &tile, int tileIndex)
         painter.drawLine(QPointF(66, 98), QPointF(94, 98));
         painter.drawLine(QPointF(250, 98), QPointF(278, 98));
     } else {
-        paintWarningTape(painter, QRectF(18, 164, 300, 28),
+        paintWarningTapeImpl(painter, QRectF(18, 164, 300, 28),
                          QStringLiteral("CAUTION  /  NO ENTRY"), -3.0);
         painter.setPen(QPen(QColor(kLight.red(), kLight.green(), kLight.blue(), 74), 2.0));
         painter.drawLine(QPointF(286, 24), QPointF(334, 54));
@@ -434,9 +585,15 @@ void paintRoseTile(QPainter &painter, const QRectF &tile, int tileIndex)
     painter.restore();
 }
 
-void paintBackdropFrame(QPainter &painter, const QRect &area)
+// 边框装饰占用的屏幕区域（比 paintBackdropFrame 里的 frame 略放宽，把警示带
+// 和斜线也算进去）。paintEvent 用它判断"这块损坏区要不要重画边框"。
+QRect backdropFrameRect(const QRect &area)
 {
-    const QRect frame = area.adjusted(18, 18, -18, -18);
+    return area.adjusted(14, 14, -14, -14);
+}
+
+void paintBackdropFrame(QPainter &painter, const QRect &area)
+{    const QRect frame = area.adjusted(18, 18, -18, -18);
     painter.save();
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(QColor(kInk.red(), kInk.green(), kInk.blue(), 220), 18,
@@ -453,9 +610,9 @@ void paintBackdropFrame(QPainter &painter, const QRect &area)
         painter.drawLine(QPointF(x, frame.top() - 2), QPointF(x + 8, frame.top() + 8));
         painter.drawLine(QPointF(x, frame.bottom() + 2), QPointF(x + 8, frame.bottom() - 8));
     }
-    paintWarningTape(painter, QRectF(frame.left() + 114, frame.top() - 2, 188, 24),
+    paintWarningTapeImpl(painter, QRectF(frame.left() + 114, frame.top() - 2, 188, 24),
                      QStringLiteral("NO ENTRY"), -4.0);
-    paintWarningTape(painter, QRectF(frame.right() - 232, frame.bottom() + 4, 214, 24),
+    paintWarningTapeImpl(painter, QRectF(frame.right() - 232, frame.bottom() + 4, 214, 24),
                      QStringLiteral("CAUTION"), -4.0);
     painter.restore();
 }
@@ -463,6 +620,27 @@ void paintBackdropFrame(QPainter &painter, const QRect &area)
 } // namespace
 
 namespace RoseUi {
+
+QColor inkColor() { return kInk; }
+QColor roseColor() { return kRose; }
+QColor lightColor() { return kLight; }
+
+void paintWarningTape(QPainter &painter, const QRectF &area, const QString &text, qreal angle)
+{
+    paintWarningTapeImpl(painter, area, text, angle);
+}
+
+void paintWarningTapeScrolling(QPainter &painter, const QRectF &area, const QString &text,
+                               qreal phase, qreal angle)
+{
+    paintWarningTapeImpl(painter, area, text, angle, phase);
+}
+
+// 对外暴露漫画字体，供离线预览工具按同一份字体度量算字号。
+QFont comicFontForSize(int pointSize)
+{
+    return comicFont(pointSize);
+}
 
 QString brandFontFamily()
 {
@@ -476,7 +654,13 @@ QString styleSheet()
         "QWidget#centralWorkspace{background:#111e30;} QLabel{background:transparent;}"
         "QFrame#headerPanel,QFrame#toolbarPanel,QFrame#libraryPanel,QFrame#inspectorPanel,QFrame#settingsPanel,QFrame#loadingPanel,QFrame#workspaceHeader{background:rgba(17,30,48,246);border:1px solid rgba(245,220,226,145);border-radius:16px;}"
         // 主体面板压暗但不再盖死：底色留出透明度，让 RoseUi::Backdrop 上的运动涂鸦透出来。
-        "QFrame#headerPanel{background:rgba(17,30,48,172);border-radius:18px;} QFrame#toolbarPanel{background:rgba(17,30,48,172);} QFrame#settingsPanel{background:rgba(17,30,48,172);} QFrame#libraryPanel{background:rgba(17,30,48,186);} QFrame#inspectorPanel{background:rgba(17,30,48,172);} QFrame#loadingPanel{background:rgba(195,111,139,42);}"
+        "QFrame#headerPanel{background:rgba(17,30,48,172);border-radius:18px;} QFrame#toolbarPanel{background:rgba(17,30,48,172);} QFrame#settingsPanel{background:rgba(17,30,48,172);} QFrame#libraryPanel{background:rgba(17,30,48,186);} QFrame#inspectorPanel{background:rgba(17,30,48,172);}"
+        // "正在准备壁纸"这条 = 预览区上的一条警戒线，不是一块面板：去掉圆角和描边，
+        // 用玫瑰色带做底（斜纹由 WarningTape 画不出来，这里靠底色 + 细进度条成立）。
+        "QFrame#loadingPanel{background:rgba(195,111,139,235);border:none;border-radius:0px;}"
+        "QLabel#loadingTapeLabel{color:#111e30;font-weight:700;font-size:12px;background:transparent;padding-left:10px;}"
+        "QProgressBar#loadingTapeProgress{background:rgba(17,30,48,70);border:none;border-radius:0px;}"
+        "QProgressBar#loadingTapeProgress::chunk{background:rgba(245,220,226,200);}"
         "QFrame#previewSurface{background:#0b1625;border:2px solid rgba(245,220,226,150);border-radius:18px;}"
         "QLabel#brandKicker,QLabel#sectionHint,QLabel#panelTitle{color:#f5dce2;font-size:11px;font-weight:700;}"
         "QLabel#brandTitle{color:#f5dce2;font-size:27px;font-weight:700;} QLabel#brandSubtitle,QLabel#mutedLabel,QLabel#detailLabel{color:#9aa4b0;}"
@@ -804,16 +988,58 @@ void Backdrop::buildPattern()
 
 void Backdrop::paintEvent(QPaintEvent *event)
 {
-    Q_UNUSED(event);
+    // 只画 event->rect() 指定的损坏区域。以前这里无条件重画整个窗口（2560x1440
+    // 的平铺图案 + 边框），而拖动/缩放窗口时 Windows 每次只要求重绘很小的一块，
+    // 于是绝大部分绘制都是白费的 —— 这是拖动卡顿的主要来源。
+    const QRect damaged = event->rect().intersected(rect());
+    if (damaged.isEmpty()) return;
+
     QPainter painter(this);
-    painter.fillRect(rect(), kInk);
+    painter.fillRect(damaged, kInk);
+
     constexpr int tileWidth = 540;
     constexpr int tileHeight = 330;
-    // 1:1 平铺。-540/-330 的起点让第一屏图案和旧的 drawImage 版本一致。
-    painter.drawTiledPixmap(rect(), m_pattern,
-                            QPoint(qRound(-tileWidth + m_motionOffset * tileWidth),
-                                   qRound(-tileHeight - m_motionOffset * tileHeight)));
-    paintBackdropFrame(painter, rect());
+    // 图案平移必须走浮点变换，不能用 drawTiledPixmap 的整数 offset。
+    // 动画每帧推进 0.0095 * 540 ≈ 5.1 像素，整数 offset 会把这一步四舍五入到整像素，
+    // 视觉上就是图案一格一格地弹（用户报的"背景抖动"）。translate 是浮点平移，
+    // 位置连续；而且平移量只依赖 m_motionOffset 这个全局量，不论某次重绘覆盖窗口的
+    // 哪一块，算出来都完全一致，所以分块重绘不会在接缝处错位。
+    const qreal shiftX = -tileWidth + m_motionOffset * tileWidth;
+    const qreal shiftY = -tileHeight - m_motionOffset * tileHeight;
+
+    // 只处理真正落到 damaged 里的那几块 tile —— 比整窗口平铺省得多。
+    // 求 damaged 在"平移前坐标系"里覆盖的 tile 下标范围。
+    const int firstCol = static_cast<int>(std::floor((damaged.left() - shiftX) / tileWidth));
+    const int lastCol = static_cast<int>(std::floor((damaged.right() - shiftX) / tileWidth));
+    const int firstRow = static_cast<int>(std::floor((damaged.top() - shiftY) / tileHeight));
+    const int lastRow = static_cast<int>(std::floor((damaged.bottom() - shiftY) / tileHeight));
+
+    painter.save();
+    painter.setClipRect(damaged);
+    // m_pattern 是 4x4 个 tile 拼成的大图（花色周期正是 4），所以整幅图案的
+    // 平铺周期是 4*tileWidth x 4*tileHeight。源矩形的起点按这个周期取模，
+    // 保证画面连续无缝。
+    constexpr int patternWidth = tileWidth * 4;
+    constexpr int patternHeight = tileHeight * 4;
+    for (int row = firstRow; row <= lastRow; ++row) {
+        for (int col = firstCol; col <= lastCol; ++col) {
+            const int tileX = ((col % 4) + 4) % 4;
+            const int tileY = ((row % 4) + 4) % 4;
+            const QRectF sourceRect(tileX * tileWidth, tileY * tileHeight, tileWidth, tileHeight);
+            const QPointF target(col * tileWidth + shiftX, row * tileHeight + shiftY);
+            painter.drawPixmap(target, m_pattern, sourceRect);
+        }
+    }
+    painter.restore();
+
+    // 边框装饰是固定位置的，重画代价不低（多处描边 + 斜线 + 两条警示带）。
+    // 只有它确实和损坏区域相交时才画，并用裁剪把落在外面的部分切掉。
+    if (backdropFrameRect(rect()).intersects(damaged)) {
+        painter.save();
+        painter.setClipRect(damaged);
+        paintBackdropFrame(painter, rect());
+        painter.restore();
+    }
 }
 
 void Backdrop::resizeEvent(QResizeEvent *event)

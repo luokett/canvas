@@ -10,7 +10,7 @@
 
 // 版本号由 CMake 的 project(DesktopCanvas VERSION ...) 注入，避免两处写死而不同步。
 #ifndef DESKTOP_CANVAS_VERSION
-#define DESKTOP_CANVAS_VERSION "1.2.1"
+#define DESKTOP_CANVAS_VERSION "1.2.2"
 #endif
 
 // 更新源默认指向 GitHub Releases；构建或联调时可覆盖为自建镜像地址。
@@ -64,25 +64,32 @@ ParsedVersion parseVersion(const QString &raw)
     return parsed;
 }
 
-// 在 Release 附件里优先挑安装器，其次任意 exe，都没有则退回发布页。
+// 在 Release 附件里挑可自动安装的包：优先安装器（setup/install），其次任意 exe，
+// 再次便携包 .zip（本项目发布包就是整包 zip），都没有则退回发布页。
 QString pickDownloadUrl(const QJsonArray &assets, const QString &fallback)
 {
     QString firstExecutable;
+    QString firstArchive;
     for (const QJsonValue &value : assets) {
         const QJsonObject asset = value.toObject();
         const QString name = asset.value(QStringLiteral("name")).toString();
         const QString url = asset.value(QStringLiteral("browser_download_url")).toString();
         if (name.isEmpty() || url.isEmpty()) continue;
-        if (!name.endsWith(QStringLiteral(".exe"), Qt::CaseInsensitive)) continue;
 
-        if (firstExecutable.isEmpty()) firstExecutable = url;
         const QString lowered = name.toLower();
-        if (lowered.contains(QStringLiteral("setup"))
-            || lowered.contains(QStringLiteral("install"))) {
-            return url;
+        if (lowered.endsWith(QStringLiteral(".exe"))) {
+            if (firstExecutable.isEmpty()) firstExecutable = url;
+            if (lowered.contains(QStringLiteral("setup"))
+                || lowered.contains(QStringLiteral("install"))) {
+                return url;
+            }
+        } else if (lowered.endsWith(QStringLiteral(".zip")) && firstArchive.isEmpty()) {
+            firstArchive = url;
         }
     }
-    return firstExecutable.isEmpty() ? fallback : firstExecutable;
+    if (!firstExecutable.isEmpty()) return firstExecutable;
+    if (!firstArchive.isEmpty()) return firstArchive;
+    return fallback;
 }
 
 } // namespace

@@ -63,6 +63,7 @@
 
 #include <functional>
 #include <climits>
+#include <atomic>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -75,12 +76,94 @@ namespace {
 #ifdef Q_OS_WIN
 constexpr wchar_t kAutoStartValueName[] = L"DesktopCanvas";
 
+// 桌面壁纸挂在 DefView 下，那层收不到鼠标事件（被图标层和普通窗口吃掉），
+// 所以按键状态得靠低级鼠标钩子（WH_MOUSE_LL）截获。钩子是全局的、只读不改，
+// 回调里只记一个位掩码，开销可以忽略。
+// 掩码沿用 Qt 的 Qt::MouseButton 值（左1 右2 中4），好直接喂给 WebWallGL。
+std::atomic<int> g_mouseHookButtons {0};
+HHOOK g_mouseHook = nullptr;
+
+LRESULT CALLBACK mouseHookProc(int code, WPARAM wParam, LPARAM lParam)
+{
+    if (code == HC_ACTION) {
+        auto *info = reinterpret_cast<MSLLHOOKSTRUCT *>(lParam);
+        // 有些鼠标把按键状态放在 mouseData 高位。
+        const DWORD extra = (info->mouseData >> 16) & 0xFFFF;
+        int mask = g_mouseHookButtons.load(std::memory_order_relaxed);
+        const int kLeft = 1, kRight = 2, kMiddle = 4;
+        switch (wParam) {
+        case WM_LBUTTONDOWN: mask |= kLeft; break;
+        case WM_LBUTTONUP:   mask &= ~kLeft; break;
+        case WM_RBUTTONDOWN: mask |= kRight; break;
+        case WM_RBUTTONUP:   mask &= ~kRight; break;
+        case WM_MBUTTONDOWN: mask |= kMiddle; break;
+        case WM_MBUTTONUP:   mask &= ~kMiddle; break;
+        case WM_XBUTTONDOWN:
+            if (extra == XBUTTON1) mask |= 8;
+            else if (extra == XBUTTON2) mask |= 16;
+            break;
+        case WM_XBUTTONUP:
+            if (extra == XBUTTON1) mask &= ~8;
+            else if (extra == XBUTTON2) mask &= ~16;
+            break;
+        default: break;
+        }
+        g_mouseHookButtons.store(mask, std::memory_order_relaxed);
+    }
+    return CallNextHookEx(g_mouseHook, code, wParam, lParam);
+}
+
+void ensureMouseHook()
+{
+    if (g_mouseHook) return;
+    g_mouseHook = SetWindowsHookExW(WH_MOUSE_LL, mouseHookProc, GetModuleHandleW(nullptr), 0);
+}
+
+int mouseHookButtons()
+{
+    ensureMouseHook();
+    return g_mouseHookButtons.load(std::memory_order_relaxed);
+}
+
+// Windows 把每个启动项的"启用/禁用"状态单独记在 StartupApproved\Run 里：
+// 12 字节 REG_BINARY，首字节 2/6 = 启用、1/3 = 禁用，其后是时间戳。
+// 只写 Run 键是不够的 —— 一旦这里被标成禁用（任务管理器/设置里关过一次，或系统写入），
+// 开机就不会启动它，而且没有任何 UI 能反映出来（菜单只读 Run 键，会一直显示"已勾选"）。
+void setStartupApprovedEnabled(bool enabled)
+{
+    QSettings approved(
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"),
+        QSettings::NativeFormat);
+    if (enabled) {
+        // 无记录 = 默认启用（等同从未在任务管理器里动过）。
+        approved.remove(QString::fromWCharArray(kAutoStartValueName));
+    } else {
+        QByteArray disabled(12, '\0');
+        disabled[0] = '\x03';
+        approved.setValue(QString::fromWCharArray(kAutoStartValueName), disabled);
+    }
+    approved.sync();
+}
+
+bool startupApprovedEnabled()
+{
+    QSettings approved(
+        QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run"),
+        QSettings::NativeFormat);
+    const QByteArray value = approved.value(QString::fromWCharArray(kAutoStartValueName)).toByteArray();
+    if (value.isEmpty()) return true;   // 无记录 = 启用
+    const unsigned char flag = static_cast<unsigned char>(value.at(0));
+    return flag == 2 || flag == 6;      // 2/6 = 启用；1/3 = 禁用
+}
+
 bool setAutoStartEnabled(bool enabled)
 {
     QSettings runSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
                           QSettings::NativeFormat);
     if (!enabled) {
         runSettings.remove(QString::fromWCharArray(kAutoStartValueName));
+        runSettings.sync();
+        setStartupApprovedEnabled(false);
         return true;
     }
 
@@ -89,14 +172,17 @@ bool setAutoStartEnabled(bool enabled)
     runSettings.setValue(QString::fromWCharArray(kAutoStartValueName),
                          QStringLiteral("\"%1\"").arg(executable));
     runSettings.sync();
-    return runSettings.status() == QSettings::NoError;
+    if (runSettings.status() != QSettings::NoError) return false;
+    setStartupApprovedEnabled(true);
+    return true;
 }
 
 bool autoStartEnabled()
 {
     QSettings runSettings(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
                           QSettings::NativeFormat);
-    return runSettings.contains(QString::fromWCharArray(kAutoStartValueName));
+    if (!runSettings.contains(QString::fromWCharArray(kAutoStartValueName))) return false;
+    return startupApprovedEnabled();
 }
 #endif
 
@@ -204,6 +290,93 @@ QString customBrandFontFamily()
     }
     return {};
 }
+
+// 预览区上的缓存提示条 = 一条斜纹警戒线，横在正中。
+//
+// 它与 RoseUi 里 Backdrop 边框上的装饰牌用的是同一套视觉语言（玫瑰底 + 浅色斜纹 +
+// 墨色文字），但**只有这条线本身**：没有外框、没有底色面板、没有圆角。用户明确要求
+// "除了警戒线以外的框都不要"。所以直接自绘，不用 RoseUi::Panel。
+//
+// 条纹间距固定，跟条高解耦：主界面那套小牌子的间距是按牌高算的（height*2.2），
+// 铺到一条上千像素的长带上就成了几十个一样大的斜块，像贴图。
+//
+// 实测教训：条纹用 alpha 110 的浅粉压在玫瑰底上（#c36f8b），两者只差 ~12 个 RGB 值，
+// 缩到预览里就是一条**纯粉色平带**，完全看不出斜纹（用户截图证实）。所以这里不靠
+// 透明度做"含蓄"，而是给足明度差 —— 浅条接近白、底保持饱和玫瑰，斜纹才立得住。
+class LoadingTapeLine final : public QWidget {
+public:
+    explicit LoadingTapeLine(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        // 必须**半透明合成**，绝不能 WA_OpaquePaintEvent —— 这是"条子样式变差"的根因。
+        //
+        // 这条以 30fps 自刷（下面 m_timer），画法 RoseUi::paintGlitchBand 用的是
+        // alpha 96~150 的半透明墨底，靠透出底下**实时更新的视频画面**才有玻璃
+        // 故障带的质感。声明 opaque 之后 Qt 不再重绘条子底下的区域：每帧的半透明
+        // 墨都叠在自己上一帧的残迹上，alpha 逐帧累积，几秒内就闷成一块不透明的
+        // 死黑板。以前它只闪一两秒看不出；缓存提示一挂好几十秒，累积全发作。
+        // 三个属性从旧的播放器内部条（WarningTapeBar，用户认可的那条）原样搬来：
+        //   WA_TranslucentBackground —— 本控件没有不透明底板，逐像素 alpha 与底下
+        //     的画面合成；
+        //   WA_NoSystemBackground —— 别让系统再补一次背景；
+        //   autoFillBackground(false) —— Qt 也别填调色板底色。
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAutoFillBackground(false);
+        m_timer = new QTimer(this);
+        m_timer->setInterval(33);                 // ~30fps，够顺滑又不费
+        connect(m_timer, &QTimer::timeout, this, [this] {
+            // 滚动相位按"一个间距"循环。间距现在是按带宽算的，所以这里不引用具体值，
+            // 直接让相位在 [0,1) 之间转，绘制时再乘上实际 step —— 带宽变了滚动速度
+            // 仍然是一个周期一秒多，不会因为条变宽就疯狂闪。
+            m_phase += 0.9 / 60.0;
+            if (m_phase >= 1.0) m_phase -= 1.0;
+            update();
+        });
+        m_timer->setTimerType(Qt::CoarseTimer);
+    }
+
+    void setMessage(const QString &message) { m_message = message; update(); }
+    QString message() const { return m_message; }
+    // 24px：跟主界面那些牌子（24/28px）同高。横向比过 18/20/22/24/28/32（离线预览
+    // tools/TapePreview.cpp），24 是"斜纹读得清、文字也读得清、整条不显笨重"的那个点。
+    // 更矮文字糊，更高就成一块厚板子。
+    static int lineHeight() { return 24; }
+
+protected:
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        // 只在显示时滚动：隐藏时停表，别为一个看不见的控件白刷帧。
+        if (m_timer) m_timer->start();
+    }
+    void hideEvent(QHideEvent *event) override
+    {
+        if (m_timer) m_timer->stop();
+        QWidget::hideEvent(event);
+    }
+
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        // 全部交给 RoseUi::paintWarningTapeScrolling —— 和主界面边框上那几块警示牌
+        // 用的是同一份画法。之前在这里自己编过一套"圆柱 + 高饱和 + 文字衬底"，
+        // 跟应用其它地方的视觉语言不搭，已删。
+        //
+        // 角度必须是 0：这条横贯整个预览区（上千像素），倾 1.5° 就会让两端各上下偏出
+        // 二十来个像素 —— 端头被 clipRect 切掉，剩下一个角露着壁纸（用户截图里左边
+        // 那道浅绿缝就是它），看着"斜的、没对齐"。主界面那些牌子能倾斜是因为它们短
+        // （190~300px），1.5° 只偏几个像素。长条只有摆正才像"一条横贯的带子"。
+        const QRectF tape = QRectF(rect()).adjusted(6.0, 0.0, -6.0, 0.0);
+        RoseUi::paintWarningTapeScrolling(painter, tape, m_message, m_phase, 0.0);
+    }
+
+private:
+    QTimer *m_timer = nullptr;
+    // 滚动相位 [0,1)：RoseUi 那边按带宽算出斜纹间距后乘上它，所以带宽变化只影响
+    // 走一格的距离，不影响走一格要多久。
+    qreal m_phase = 0.0;
+    QString m_message;
+};
 
 } // namespace
 
@@ -758,18 +931,21 @@ MainWindow::MainWindow()
     setWindowIcon(QApplication::windowIcon());
     const QString customFont = customBrandFontFamily();
     setWindowTitle(QStringLiteral("桌面画布"));
-    setMinimumSize(1120, 720);
+    // 窗口尺寸 —— 2026-10-11 按用户要求整体调小一档（最小 960x640、默认上限 1200x780）。
+    // 【后路】上一版数值：最小 1120x720、默认 qBound(760, min(1380, 屏宽-24), 1380)
+    //          x qBound(420, min(900, 屏高-24), 900)。改毁时把下面两行改回这组数即可。
+    setMinimumSize(960, 640);
     const QScreen *primaryScreen = QGuiApplication::primaryScreen();
     QSize availableSize = primaryScreen
         ? primaryScreen->availableGeometry().size()
-        : QSize(1380, 900);
+        : QSize(1240, 820);
     if (primaryScreen) {
         const qreal deviceScale = qMax<qreal>(1.0, primaryScreen->devicePixelRatio());
         availableSize = QSize(qRound(availableSize.width() / deviceScale),
                               qRound(availableSize.height() / deviceScale));
     }
-    resize(qBound(760, qMin(1380, availableSize.width() - 24), 1380),
-           qBound(420, qMin(900, availableSize.height() - 24), 900));
+    resize(qBound(760, qMin(1200, availableSize.width() - 24), 1200),
+           qBound(420, qMin(780, availableSize.height() - 24), 780));
     move(0, 0);
     setStyleSheet(RoseUi::styleSheet());
     auto *central = new RoseUi::Backdrop(this);
@@ -838,7 +1014,13 @@ MainWindow::MainWindow()
     versionAction->setEnabled(false);
     // Pop the menu manually so the icon button keeps a clean comic look instead
     // of QPushButton painting a dropdown indicator on top of it.
-    connect(settingsButton, &QPushButton::clicked, this, [settingsButton, settingsMenu] {
+    connect(settingsButton, &QPushButton::clicked, this,
+            [settingsButton, settingsMenu, autoStartAction] {
+#ifdef Q_OS_WIN
+        // 外部（任务管理器/系统设置）可能改过启动项状态，弹出前刷新勾选，避免显示过期状态。
+        const QSignalBlocker blocker(autoStartAction);
+        autoStartAction->setChecked(autoStartEnabled());
+#endif
         settingsMenu->exec(settingsButton->mapToGlobal(QPoint(0, settingsButton->height() + 2)));
     });
     header->addWidget(settingsButton, 0, Qt::AlignVCenter);
@@ -964,22 +1146,6 @@ MainWindow::MainWindow()
     //workspaceHeader->addWidget(previewHint, 0, Qt::AlignBottom);
     rightLayout->addWidget(workspaceHeaderPanel);
 
-    m_loadingPanel = new RoseUi::Panel(right);
-    m_loadingPanel->setObjectName(QStringLiteral("loadingPanel"));
-    auto *loadingLayout = new QHBoxLayout(m_loadingPanel);
-    loadingLayout->setContentsMargins(12, 6, 12, 6);
-    loadingLayout->setSpacing(10);
-    m_loadingLabel = new QLabel(QStringLiteral("正在准备壁纸..."), m_loadingPanel);
-    m_loadingLabel->setObjectName(QStringLiteral("mutedLabel"));
-    m_loadingProgress = new QProgressBar(m_loadingPanel);
-    m_loadingProgress->setRange(0, 0);
-    m_loadingProgress->setTextVisible(false);
-    m_loadingProgress->setFixedHeight(5);
-    loadingLayout->addWidget(m_loadingLabel);
-    loadingLayout->addWidget(m_loadingProgress, 1);
-    m_loadingPanel->hide();
-    rightLayout->addWidget(m_loadingPanel);
-
     qreal previewAspect = 16.0 / 9.0;
     if (const QScreen *screen = QGuiApplication::primaryScreen()) {
         const QRect screenGeometry = screen->geometry();
@@ -1010,6 +1176,25 @@ MainWindow::MainWindow()
     previewLayout->addWidget(m_previewPlayer, 0, 0);
     m_previewPlayer->show();
     m_previewPlayer->setPreviewOverlay(m_canvasOverlay);
+
+    // 这条缓存提示条以前是 rightLayout 里的一个普通成员：它一 setVisible(true)
+    // 就往布局里插了一行，把下面的预览区整体往下顶 —— 用户看到的"点应用预览区向下跳"
+    // 就是它。现在改成预览区上的浮层：不在布局流里，显示/隐藏都不改变任何几何。
+    //
+    // 它本身**不是一块面板**：没有底色方框、没有描边、没有圆角 —— 就是一条斜纹警戒线
+    // 横在预览正中（用户明确要求"除了警戒线以外的框都不要"）。所以这里自己画，
+    // 不用 RoseUi::Panel（Panel 自带 QFrame 的底和边）。
+    m_loadingPanel = new LoadingTapeLine(m_previewSurface);
+    m_loadingPanel->setObjectName(QStringLiteral("loadingPanel"));
+    m_loadingPanel->hide();
+    // 这条浮层**画在预览区上**，所以它必须跟着**预览播放器**走，不是桌面播放器。
+    //
+    // 原来它接的是 m_desktopPlayer->loadingChanged（见下面 setupConnections 里那条）。
+    // 后果就是用户看到的："条子乱出现、切换不干净、还粘在预览区不收" ——
+    // 因为桌面播放器在放视频时是 hide() 掉的，它的加载状态跟预览里正在放什么
+    // 完全没关系，却在控制预览区上的这条线。
+    connect(m_previewPlayer, &WallpaperPlayer::loadingChanged, this,
+            &MainWindow::updatePreviewLoading);
 
     m_renderPanel = new RoseUi::Panel(right);
     m_renderPanel->setObjectName(QStringLiteral("settingsPanel"));
@@ -1195,8 +1380,9 @@ MainWindow::MainWindow()
     m_occlusionTimer->setInterval(250);
     connect(m_occlusionTimer, &QTimer::timeout, this, &MainWindow::updateDesktopOcclusion);
     m_occlusionTimer->start();
-    // 场景壁纸的视差跟随鼠标：必须高频率（~60Hz）推指针，挂在 250ms 的遮挡定时器上
-    // 只有 4Hz，鼠标微动会明显发钝。这里单独一条高频定时器。
+    // 场景壁纸的视差跟随鼠标：250ms 的遮挡定时器只有 4Hz，鼠标微动会明显发钝
+    // （预览窗口是事件驱动的，所以同屏对比下一眼能看出差别）。这里单独一条高频
+    // 定时器，只在桌面确实挂着场景壁纸时才跑，其它类型壁纸不占 CPU。
     m_scenePointerTimer = new QTimer(this);
     m_scenePointerTimer->setInterval(16);
     connect(m_scenePointerTimer, &QTimer::timeout, this, &MainWindow::pushScenePointerFromCursor);
@@ -1205,8 +1391,8 @@ MainWindow::MainWindow()
     m_workshopMarket = new WorkshopMarketDialog(m_workshopDownloader, this);
     connect(m_workshopMarket, &WorkshopMarketDialog::wallpaperReady,
             this, [this](const QString &path) { importSinglePath(path); });
-    connect(m_desktopPlayer, &WallpaperPlayer::loadingChanged, this,
-            &MainWindow::updateDesktopLoading);
+    // 注意：loadingChanged 的接线在 m_loadingPanel 创建处（接的是 m_previewPlayer）。
+    // 这里**不要**再接 m_desktopPlayer —— 那条浮层画在预览区上，跟桌面播放器无关。
     connect(importButton, &QPushButton::clicked, this, &MainWindow::importWallpaper);
     connect(importFolderAction, &QAction::triggered, this, &MainWindow::importFolder);
     connect(importFileAction, &QAction::triggered, this, &MainWindow::importFile);
@@ -1499,11 +1685,10 @@ void MainWindow::importBundledWallpapers()
         QString error;
         const WallpaperItem item = WallpaperImporter::importPath(entry.absoluteFilePath(), &error);
         if (item.id.isEmpty()) continue;
-        bool known = false;
-        for (const WallpaperItem &existing : m_library.items()) {
-            if (existing.id == item.id) { known = true; break; }
-        }
-        if (known) continue;
+        // 库里已有同一个壁纸就跳过。判据走内容指纹而不是 id —— 同一个文件放在
+        // 不同目录（例如 build-ninja 和 release 各有一份 default-wallpapers）算出来
+        // 的 id 不同，只比 id 会把它们当成两张壁纸重复开出来。
+        if (m_library.containsSameContent(item)) continue;
         m_library.addOrUpdate(item);
     }
 }
@@ -1613,9 +1798,12 @@ void MainWindow::applySelected()
     m_desktopPlayer->setNativeVideoHost(m_desktopHost.nativeHost());
     m_desktopPlayer->setRenderPreferences(m_qualityControl->currentData().toInt(),
                                           m_frameRateControl->currentData().toInt());
+    // play() 自己会把该显示的图层 show 出来（网页/场景 show 的是内部的 WebView 层）。
+    // 桌面播放器此刻已经 SetParent 到桌面宿主上了，这里再调一次 show() 会让它作为
+    // 独立窗口弹出来，表现为预览区上方多一条黑色加载条、还会跟着颤动。
+    // 所以只在视频档位需要额外 hide（视频走 mpv 原生子窗口，由 nativeHost 呈现）。
     m_desktopPlayer->play(appliedItem);
     if (appliedItem.kind == WallpaperKind::Video) m_desktopPlayer->hide();
-    else m_desktopPlayer->show();
     QSettings().setValue(QStringLiteral("runtime/activeWallpaperId"), appliedItem.id);
     updateWebAudioOwnership();
 }
@@ -1623,13 +1811,18 @@ void MainWindow::applySelected()
 void MainWindow::stopWallpaper()
 {
     m_desktopPlayer->stop();
+
     m_desktopHost.detach();
-    if (!m_desktopHost.restoreSystemWallpaper()) {
+
+    const bool restored = m_desktopHost.restoreSystemWallpaper();
+
+    if (!restored) {
         RoseUi::showMessage(this, QStringLiteral("壁纸恢复失败"),
                             QStringLiteral("Windows 无法恢复原来的桌面壁纸。"),
                             RoseUi::MessageKind::Warning);
     }
     QSettings().remove(QStringLiteral("runtime/activeWallpaperId"));
+
     updateWebAudioOwnership();
 }
 
@@ -1701,27 +1894,65 @@ void MainWindow::updateLibraryFilter()
     m_libraryList->setCurrentRow(-1);
 }
 
-void MainWindow::updateDesktopLoading(bool active, const QString &message)
+// 预览区正中那条警戒线 —— **全项目唯一的加载提示实现、唯一的文案来源**
+// （"正在生成播放缓存..."在 WallpaperPlayer::startMpv 里，经 loadingChanged 传过来）。
+//
+// 判据全部由 WallpaperPlayer 内部算好：它只会在"真的在等画面且超过 180ms"时发
+// loadingChanged(true)，第一帧一到或播放出错立刻发 loadingChanged(false)。这里只
+// 负责画，不做任何计时、不做任何过期判断 —— 以前的计时代码正是"闪一下""粘滞"
+// "两条并存"的来源。
+void MainWindow::updatePreviewLoading(bool active, const QString &message)
 {
     if (!m_loadingPanel) return;
-    if (active && m_loadingLabel) m_loadingLabel->setText(message);
-    m_loadingPanel->setVisible(active);
-    if (m_statusLabel) {
-        m_statusLabel->setText(active ? QStringLiteral("正在准备壁纸...") : QStringLiteral("就绪"));
+    auto *line = static_cast<LoadingTapeLine *>(m_loadingPanel);
+    if (!active) {
+        m_loadingPanel->hide();
+        return;
     }
+    line->setMessage(message);
+    // 摆位照搬旧内部条（用户认可的样式）：比画面左右各收 12px 呼吸位，垂直居中，
+    // 不是从 x=0 铺到最右 —— 贴边会把 previewSurface 自己那圈 2px 描边也盖住。
+    // 预览播放器铺满整个预览面，画面宽 = 预览面宽。
+    const int hostWidth = m_previewSurface ? m_previewSurface->width() : 360;
+    const int width = qMax(120, hostWidth - 24);
+    const int height = LoadingTapeLine::lineHeight();
+    const int x = qMax(0, (hostWidth - width) / 2);
+    const int y = m_previewSurface ? qMax(0, (m_previewSurface->height() - height) / 2) : 0;
+    m_loadingPanel->setGeometry(x, y, width, height);
+    if (!m_loadingPanel->isVisible()) {
+        m_loadingPanel->show();
+        m_loadingPanel->raise();
+    }
+    // 状态栏**不参与**加载提示（用户："就显示一个缓存就好…现在仍然非常杂"）。
+    // 状态栏只反映运行状态（就绪 / 检查更新结果等），由各自的路径维护。
 }
 
+// 壁纸挂在桌面层（DefView 的子窗口）上，那里收不到鼠标事件 —— 事件都被桌面
+// 图标层和普通窗口吃掉了。所以位置靠轮询全局光标，按键靠低级鼠标钩子：
+// 这两条加起来才等价于预览窗口那种"事件驱动"的手感。
+// 场景（WebWallGL）和网页（DOM 事件）都吃这一份坐标，只是下游通道不同。
 void MainWindow::pushScenePointerFromCursor()
 {
     if (!m_desktopPlayer || !m_desktopHost.isAttached()) return;
-    if (m_desktopPlayer->currentItem().kind != WallpaperKind::Scene) return;
+    const WallpaperKind kind = m_desktopPlayer->currentItem().kind;
+    if (kind != WallpaperKind::Scene && kind != WallpaperKind::Web) return;
+    // 网页壁纸的鼠标交互不像场景那样需要 60Hz，10Hz 足够，省掉大量脚本往返。
+    if (kind == WallpaperKind::Web && (++m_webPointerTick % 6) != 0) return;
     const QRect geo = m_desktopHost.attachedGeometry();
     if (geo.width() <= 0 || geo.height() <= 0) return;
+
     const QPoint global = QCursor::pos();
+#ifdef Q_OS_WIN
+    // 钩子记下的按键状态更贴近"桌面上的真实点击"：QCursor 只看 Qt 自己的窗口，
+    // 用户点桌面/别的程序时它读不到。
+    const int buttons = mouseHookButtons();
+#else
+    const int buttons = static_cast<int>(QGuiApplication::mouseButtons());
+#endif
     m_desktopPlayer->pushScenePointer(
         static_cast<qreal>(global.x() - geo.x()) / geo.width(),
         static_cast<qreal>(global.y() - geo.y()) / geo.height(),
-        static_cast<int>(QGuiApplication::mouseButtons()));
+        buttons);
 }
 
 void MainWindow::updateDesktopOcclusion()
@@ -1783,9 +2014,10 @@ void MainWindow::moveEvent(QMoveEvent *event)
     QMainWindow::moveEvent(event);
     if (!m_roseBackdrop || !m_moveResumeTimer) return;
     m_roseBackdrop->setAnimating(false);
-    // 拖动时网页视图会跟窗口错位；先在预览上盖一层加载过渡（原生层，遮住花屏），
-    // 停下来之后再收尾。
-    if (m_previewPlayer) m_previewPlayer->beginWindowChange();
+    // 拖动和缩放要分开记：拖动不会改变 WebView2 的尺寸，收尾时不需要重新加载，
+    // 否则预览里的网页/场景壁纸会跟着转圈重载。
+    m_windowResized = false;
+    if (m_previewPlayer) m_previewPlayer->beginWindowChange(m_windowResized);
     m_moveResumeTimer->start();
 }
 
@@ -1799,7 +2031,7 @@ void MainWindow::refreshAfterWindowChange()
     // 3) 整个窗口强制重绘一次 —— 拖窗口的角时 Windows 在调整循环里直接拉伸旧画面，
     //    松手后那些拉伸痕迹要整窗重绘才能清干净。
     if (m_previewPlayer) {
-        m_previewPlayer->endWindowChange();
+        m_previewPlayer->endWindowChange(m_windowResized);
         m_previewPlayer->repaint();
     }
     // 桌面播放器不在这里刷新：它挂在 WorkerW 上，主窗口移动/缩放根本不会扰动它的
@@ -1816,7 +2048,9 @@ void MainWindow::resizeEvent(QResizeEvent *event)
     // 盖一层加载过渡（原生层，遮住花屏），停下来之后再统一收尾。
     if (!m_roseBackdrop || !m_moveResumeTimer) return;
     m_roseBackdrop->setAnimating(false);
-    if (m_previewPlayer) m_previewPlayer->beginWindowChange();
+    // 缩放确实改了 WebView2 的尺寸，收尾时必须刷新，否则停在花掉的旧帧上。
+    m_windowResized = true;
+    if (m_previewPlayer) m_previewPlayer->beginWindowChange(m_windowResized);
     m_moveResumeTimer->start();
 }
 
@@ -2187,6 +2421,15 @@ void MainWindow::onUpdateAvailable(const UpdateInfo &info)
     auto *dialog = new UpdateDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setInfo(info);
+    // 应用内下载完成后，退出本进程让替换脚本覆盖旧版并重启（Windows 不允许
+    // 覆盖正在运行的 exe，所以必须由脚本在进程退出后接管）。退出前先明确告知，
+    // 避免程序"毫无征兆地自己关掉"。
+    connect(dialog, &UpdateDialog::installReady, this, [this]() {
+        RoseUi::showMessage(this, QStringLiteral("更新已就绪"),
+                            QStringLiteral("新版安装包已下载完成。\n"
+                                           "点击「知道了」后将关闭程序，自动替换旧版并重新启动。"));
+        quitApplication();
+    });
     dialog->show();
 }
 

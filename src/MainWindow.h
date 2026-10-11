@@ -89,9 +89,10 @@ private:
     void updateWebAudioOwnership();
     void setupTrayIcon();
     void updateLibraryFilter();
-    void updateDesktopLoading(bool active, const QString &message);
+    // 预览区正中那条警戒线的显隐 —— 跟着**预览播放器**走（它才知道预览里在放什么）。
+    void updatePreviewLoading(bool active, const QString &message);
     void updateDesktopOcclusion();
-    // 场景壁纸：高频率把光标位置推给 WebWallGL（视差跟随鼠标；桌面层拿不到鼠标事件）。
+    // 场景壁纸：桌面层收不到鼠标事件，这里高频轮询光标位置 + 钩子按键状态推给 WebWallGL。
     void pushScenePointerFromCursor();
 
     WallpaperLibrary m_library;
@@ -107,9 +108,8 @@ private:
     QLabel *m_statusLabel = nullptr;
     QLabel *m_titleLabel = nullptr;
     QLabel *m_infoLabel = nullptr;
-    QFrame *m_loadingPanel = nullptr;
-    QLabel *m_loadingLabel = nullptr;
-    QProgressBar *m_loadingProgress = nullptr;
+    // 预览区上那条缓存提示警戒线（自绘，无外框）。
+    QWidget *m_loadingPanel = nullptr;
     QWidget *m_previewSurface = nullptr;
     QWidget *m_renderPanel = nullptr;
     QComboBox *m_qualityControl = nullptr;
@@ -127,6 +127,10 @@ private:
     QTimer *m_updateTimer = nullptr;
     QTimer *m_occlusionTimer = nullptr;
     QTimer *m_scenePointerTimer = nullptr;
+    // 网页壁纸的指针推送降频用的计数器（场景保持每帧，网页每 6 帧一次）。
+    int m_webPointerTick = 0;
+    // 上一次窗口变化是缩放还是纯拖动：决定收尾时要不要让预览重新加载。
+    bool m_windowResized = false;
     QTimer *m_trayRetryTimer = nullptr;
     ShellHostClient *m_shellHost = nullptr;
     QActionGroup *m_taskbarModeActions = nullptr;

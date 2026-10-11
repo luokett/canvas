@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QComboBox>
+#include <QColor>
 #include <QFrame>
 #include <QIcon>
 #include <QImage>
@@ -10,14 +11,36 @@
 #include <QString>
 #include <QWidget>
 
+class QFont;
 class QDialog;
+class QPainter;
 class QPaintEvent;
+class QRectF;
 class QTimer;
 class QVBoxLayout;
 
 namespace RoseUi {
 
 QString styleSheet();
+
+// 应用调色板（Backdrop 边框、警示带用的是同一组）。
+QColor inkColor();
+QColor roseColor();
+QColor lightColor();
+
+// 画一条"警戒带"：玫瑰底 + 浅色斜条纹 + 居中文字，可带轻微倾角。
+// 加载提示条、边框装饰牌都用它，保证风格一致。
+void paintWarningTape(QPainter &painter, const QRectF &area, const QString &text,
+                      qreal angle = 0.0);
+
+// 同上，但斜纹会按 phase（[0,1) 的循环相位）横向滚动一格，做出"胶带在走"的动态。
+// 加载提示条用它；静止的装饰牌用上面那个。
+void paintWarningTapeScrolling(QPainter &painter, const QRectF &area, const QString &text,
+                               qreal phase, qreal angle = 0.0);
+
+// 应用统一的漫画字体（Black 字重的 Comic Sans），给定字号。警示带文字、标题都用它。
+// 对外暴露是为了让离线预览工具（tools/TapePreview.cpp）能按同一份字体度量算字号。
+QFont comicFontForSize(int pointSize);
 
 // 项目自带的品牌字体（exe 旁的 fonts/DesktopCanvasBrand.ttf）。
 // 首次调用时加载并缓存；加载失败返回空串，调用方回退到系统字体。

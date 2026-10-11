@@ -1,10 +1,13 @@
 #include "UpdateDialog.h"
+#include "AppUpdater.h"
 #include "UpdateChecker.h"
 #include "RoseUi.h"
+#include <QFileInfo>
 #include <QFont>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QProgressBar>
 #include <QTextBrowser>
 #include <QPushButton>
 #include <QDesktopServices>
@@ -50,6 +53,29 @@ UpdateDialog::UpdateDialog(QWidget *parent)
         "border-radius:10px;color:#e6ebf2;font-size:16px;padding:10px;}"));
     layout->addWidget(m_changelog, 1);
 
+    m_progress = new QProgressBar(this);
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    m_progress->setTextVisible(false);
+    m_progress->setFixedHeight(6);
+    m_progress->setVisible(false);
+    m_progress->setStyleSheet(QStringLiteral(
+        "QProgressBar{background:rgba(245,220,226,30);border:0;border-radius:3px;}"
+        "QProgressBar::chunk{background:#c36f8b;border-radius:3px;}"));
+    layout->addWidget(m_progress);
+
+    m_status = new QLabel(this);
+    m_status->setObjectName(QStringLiteral("mutedLabel"));
+    m_status->setWordWrap(true);
+    m_status->setVisible(false);
+    {
+        QFont font(m_status->font());
+        font.setPixelSize(14);
+        if (!brand.isEmpty()) font.setFamily(brand);
+        m_status->setFont(font);
+    }
+    layout->addWidget(m_status);
+
     auto *btnLayout = new QHBoxLayout;
     btnLayout->setSpacing(8);
     m_downloadBtn = new RoseUi::Button(QStringLiteral("下载更新"), this);
@@ -65,9 +91,12 @@ UpdateDialog::UpdateDialog(QWidget *parent)
 
     connect(m_downloadBtn, &QPushButton::clicked, this, [this]() {
         if (m_downloadUrl.isEmpty()) return;
-        emit downloadRequested(m_downloadUrl);
-        QDesktopServices::openUrl(QUrl(m_downloadUrl));
-        accept();
+        if (!canAutoInstall()) {
+            // 没有可自动安装的附件（发布页地址）：只能打开页面手动下载。
+            QDesktopServices::openUrl(QUrl(m_downloadUrl));
+            return;
+        }
+        startDownload();
     });
     connect(m_openBtn, &QPushButton::clicked, this, [this]() {
         const QString url = m_releaseUrl.isEmpty() ? m_downloadUrl : m_releaseUrl;
@@ -90,4 +119,48 @@ void UpdateDialog::setInfo(const UpdateInfo &info)
             ? QStringLiteral("本次更新未提供说明。")
             : info.changelog);
     m_openBtn->setVisible(!m_releaseUrl.isEmpty());
+    // 没有可自动安装的附件时隐藏下载按钮，只留“打开发布页”。
+    m_downloadBtn->setVisible(canAutoInstall());
+}
+
+bool UpdateDialog::canAutoInstall() const
+{
+    const QString suffix = QFileInfo(QUrl(m_downloadUrl).path()).suffix().toLower();
+    return suffix == QStringLiteral("exe") || suffix == QStringLiteral("zip");
+}
+
+void UpdateDialog::startDownload()
+{
+    if (m_updater && m_updater->isRunning()) return;
+    if (!m_updater) {
+        m_updater = new AppUpdater(this);
+        connect(m_updater, &AppUpdater::progress, this,
+                [this](qint64 received, qint64 total) {
+                    if (total > 0) {
+                        m_progress->setRange(0, 100);
+                        m_progress->setValue(int(received * 100 / total));
+                    } else {
+                        m_progress->setRange(0, 0);  // 总长未知：走忙碌指示。
+                    }
+                });
+        connect(m_updater, &AppUpdater::failed, this, [this](const QString &message) {
+            m_progress->setVisible(false);
+            m_status->setText(message);
+            m_status->setVisible(true);
+            m_downloadBtn->setEnabled(true);
+        });
+        connect(m_updater, &AppUpdater::readyToRestart, this, [this]() {
+            // 替换脚本已就绪：通知主窗口退出，脚本会覆盖旧版并重启。
+            accept();
+            emit installReady();
+        });
+    }
+
+    m_downloadBtn->setEnabled(false);
+    m_status->setText(QStringLiteral("正在下载更新…"));
+    m_status->setVisible(true);
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    m_progress->setVisible(true);
+    m_updater->start(m_downloadUrl);
 }

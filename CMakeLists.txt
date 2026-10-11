@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DesktopCanvas VERSION 1.2.1 LANGUAGES CXX)
+project(DesktopCanvas VERSION 1.2.2 LANGUAGES CXX)
 
 # 更新检查指向的发布仓库（owner/name）。源码仓库 luokett/canvas 只用于开发，
 # 发布版的 Release 安装包放在 luokett/canvas_release；打包其它渠道时用
@@ -92,6 +92,8 @@ qt_add_executable(desktop_canvas WIN32
     src/update/UpdateChecker.h
     src/update/UpdateDialog.cpp
     src/update/UpdateDialog.h
+    src/update/AppUpdater.cpp
+    src/update/AppUpdater.h
     src/update/CloudWallpaperSource.cpp
     src/update/CloudWallpaperSource.h
     src/shell/CanvasShellHostClient.cpp
@@ -185,6 +187,7 @@ if (WIN32)
         mfuuid
         ole32
     )
+    # 引入 WebView2 的头文件搜索路径
     target_include_directories(desktop_canvas PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/webview2-sdk/build/native/include"
     )
@@ -289,6 +292,20 @@ if (WIN32)
             "$<TARGET_FILE_DIR:desktop_canvas>/mpv/mpv/fonts.conf"
     )
 endif()
+
+# 加载警戒线的离线预览：把 RoseUi 那套画法直接渲染成 PNG。
+# 调样式时用它自己看结果，不用反复启动主程序让用户截图（之前就是这么来回磨了七八轮）。
+# 不属于发布产物，只在开发机上手动 build。
+add_executable(tape_preview
+    tools/TapePreview.cpp
+    src/RoseUi.cpp
+    src/RoseUi.h
+)
+
+target_link_libraries(tape_preview PRIVATE Qt6::Widgets)
+target_include_directories(tape_preview PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
 
 add_executable(importer_smoke_test
     tests/ImporterSmokeTest.cpp

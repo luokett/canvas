@@ -325,6 +325,52 @@ void WebWallpaperView::pushScenePointer(qreal u, qreal v, int buttons)
     m_webView->ExecuteScript(script.toStdWString().c_str(), new ScriptCompletedHandler());
 }
 
+void WebWallpaperView::pushWebPointer(qreal u, qreal v, int buttons)
+{
+    // 场景壁纸有自己的通道（WebWallGL 的 pushPointer），不走这里。
+    if (m_sceneMode || !m_webView || m_remoteMode) return;
+
+    const int prev = m_lastWebButtons < 0 ? 0 : m_lastWebButtons;
+
+    // 和场景一样去重：位置和按键都没变就不必再跑一趟脚本。
+    if (qFuzzyCompare(u + 1.0, m_lastWebPointerU + 1.0)
+        && qFuzzyCompare(v + 1.0, m_lastWebPointerV + 1.0)
+        && buttons == m_lastWebButtons) return;
+
+    m_lastWebPointerU = u;
+    m_lastWebPointerV = v;
+    m_lastWebButtons = buttons;
+
+    // 桌面层的壁纸窗口收不到系统鼠标消息，所以点击、hover 全是死的。
+    // 这里在页面内补一份真实 DOM 鼠标事件，网页壁纸的交互就活了。
+    // 用 elementFromPoint 定目标；事件带 bubbles，让挂在 document/window 上的
+    // 监听器也能收到（不少壁纸就是这么写的）。
+    // 按键位沿用 Qt::MouseButton：左=1 右=2 中=4。
+    const int ui = qRound(qBound<qreal>(0.0, u, 1.0) * 100000.0);
+    const int vi = qRound(qBound<qreal>(0.0, v, 1.0) * 100000.0);
+    const QString script = QStringLiteral(
+        "(function(){"
+        "var u=%1/100000,v=%2/100000,now=%3,prev=%4;"
+        "var x=Math.round(u*window.innerWidth),y=Math.round(v*window.innerHeight);"
+        "var t=document.elementFromPoint(x,y)||document.documentElement;"
+        "function fire(kind,btn,mask){try{"
+        "t.dispatchEvent(new MouseEvent(kind,{clientX:x,clientY:y,screenX:x,screenY:y,"
+        "buttons:mask,button:btn,bubbles:true,cancelable:true,view:window}));"
+        "}catch(e){}}"
+        "fire('mousemove',0,now);"
+        "var down=now&~prev,up=prev&~now;"
+        "if(down&1)fire('mousedown',0,now);"
+        "if(down&2)fire('mousedown',2,now);"
+        "if(down&4)fire('mousedown',1,now);"
+        "if(up&1)fire('mouseup',0,now);"
+        "if(up&2)fire('mouseup',2,now);"
+        "if(up&4)fire('mouseup',1,now);"
+        "if(up&1)fire('click',0,now);"
+        "})();")
+        .arg(ui).arg(vi).arg(buttons).arg(prev);
+    m_webView->ExecuteScript(script.toStdWString().c_str(), new ScriptCompletedHandler());
+}
+
 void WebWallpaperView::reload()
 {
     if (m_webView && m_remoteMode) {

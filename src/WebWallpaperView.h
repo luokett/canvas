@@ -31,6 +31,10 @@ public:
     void reloadScene(const QString &pkgDir);
     // 场景实例指针（场景壁纸才有效）：宿主页面里 pushPointer 用。
     void pushScenePointer(qreal u, qreal v, int buttons);
+    // 网页壁纸的指针：桌面层收不到鼠标事件，这里在页面内合成真实 DOM 鼠标事件
+    // （mousemove/mousedown/mouseup），让网页壁纸的点击、悬停效果也能用。
+    // u/v 是相对壁纸区域的 0..1 归一化坐标，buttons 沿用 Qt::MouseButton 位掩码。
+    void pushWebPointer(qreal u, qreal v, int buttons);
     void reload();
     // 重新加载当前本地页面。直接 Navigate 同一个地址经常不会触发导航事件
     // （于是等不到 loadReady、页面也不刷新），所以先退到空白页再导航回来。
@@ -93,6 +97,10 @@ private:
     qreal m_lastPointerU = -1.0;
     qreal m_lastPointerV = -1.0;
     int m_lastPointerButtons = -1;
+    // 网页壁纸指针：上一帧的按键掩码，用来合成 mousedown/mouseup 边沿事件。
+    int m_lastWebButtons = -1;
+    qreal m_lastWebPointerU = -2.0;
+    qreal m_lastWebPointerV = -2.0;
     QString m_modelResolution;
     int m_requestedQualityK = 2;
     int m_targetFps = 60;

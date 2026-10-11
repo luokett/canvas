@@ -20,6 +20,8 @@ struct WallpaperItem {
     QString previewPath;
     WallpaperKind kind = WallpaperKind::Unsupported;
     QJsonObject project;
+    // 场景壁纸的用户属性覆盖值（键=属性名，值=标量）。未设过的属性不出现。
+    QJsonObject sceneProperties;
     qreal scale = 1.0;
     qreal offsetX = 0.0;
     qreal offsetY = 0.0;
