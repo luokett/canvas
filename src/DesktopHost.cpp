@@ -3,6 +3,7 @@
 #include <QSettings>
 #include <QFileInfo>
 #include <QWidget>
+#include <QWindow>
 
 #include <algorithm>
 #include <array>
@@ -244,29 +245,47 @@ bool DesktopHost::attach(QWidget *wallpaper)
 {
     if (!wallpaper) return false;
 #ifdef Q_OS_WIN
-    const WallpaperHost host = findWallpaperHost();
-    if (!host.parent) return false;
-    const HWND window = reinterpret_cast<HWND>(wallpaper->winId());
-    const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
-    SetWindowLongPtrW(window, GWL_STYLE, ((style | WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) & ~WS_POPUP));
-    SetParent(window, host.parent);
-    m_wallpaper = wallpaper;
-    m_workerWindow = host.parent;
-    m_insertAfter = host.insertAfter;
-    // 挂载后立刻把 Qt 侧的几何对齐到宿主大小，否则它会用默认尺寸（200x100）
-    // 覆盖 SetWindowPos 的结果，导致壁纸只渲染在一小块区域。
-    RECT hostClient{};
-    if (GetClientRect(reinterpret_cast<HWND>(host.parent), &hostClient)) {
-        wallpaper->setGeometry(0, 0, hostClient.right - hostClient.left,
-                               hostClient.bottom - hostClient.top);
+    // Explorer 重建桌面宿主（休眠唤醒、explorer 重启等）时，挂在旧宿主上的壁纸窗口
+    // 会被 Windows 一并销毁。Qt 会收到 External WM_DESTROY，但仍缓存着旧 WId；
+    // 不先重建原生窗口的话，后面的 SetParent / IsWindow 全是在死句柄上操作，
+    // attach 永远失败，只能重启 app。
+    HWND window = reinterpret_cast<HWND>(wallpaper->winId());
+    if (!window || !IsWindow(window)) {
+        if (QWindow *handle = wallpaper->windowHandle()) {
+            handle->destroy();
+            handle->create();
+        }
+        window = reinterpret_cast<HWND>(wallpaper->winId());
     }
-    wallpaper->show();
-    if (syncAttachedGeometry()) return true;
 
-    SetParent(window, nullptr);
-    m_wallpaper = nullptr;
-    m_workerWindow = nullptr;
-    m_insertAfter = nullptr;
+    // 刚唤醒时 Explorer 可能还没把 Progman/WorkerW 准备好，宿主发现给几次短重试，
+    // 避免把"还没就绪"当成"找不到"直接报错。
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        if (attempt > 0) Sleep(150);
+        const WallpaperHost host = findWallpaperHost();
+        if (!host.parent) continue;
+
+        const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+        SetWindowLongPtrW(window, GWL_STYLE, ((style | WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) & ~WS_POPUP));
+        if (!SetParent(window, host.parent)) continue;
+        m_wallpaper = wallpaper;
+        m_workerWindow = host.parent;
+        m_insertAfter = host.insertAfter;
+        // 挂载后立刻把 Qt 侧的几何对齐到宿主大小，否则它会用默认尺寸（200x100）
+        // 覆盖 SetWindowPos 的结果，导致壁纸只渲染在一小块区域。
+        RECT hostClient{};
+        if (GetClientRect(reinterpret_cast<HWND>(host.parent), &hostClient)) {
+            wallpaper->setGeometry(0, 0, hostClient.right - hostClient.left,
+                                   hostClient.bottom - hostClient.top);
+        }
+        wallpaper->show();
+        if (syncAttachedGeometry()) return true;
+
+        SetParent(window, nullptr);
+        m_wallpaper = nullptr;
+        m_workerWindow = nullptr;
+        m_insertAfter = nullptr;
+    }
     return false;
 #else
     Q_UNUSED(wallpaper)
@@ -426,6 +445,20 @@ void DesktopHost::detach()
 }
 
 bool DesktopHost::isAttached() const { return !m_wallpaper.isNull(); }
+
+bool DesktopHost::needsReattach() const
+{
+#ifdef Q_OS_WIN
+    if (!m_wallpaper) return false;
+    const HWND window = reinterpret_cast<HWND>(m_wallpaper->winId());
+    if (!window || !IsWindow(window)) return true;
+    const HWND host = reinterpret_cast<HWND>(m_workerWindow);
+    if (!host || !IsWindow(host)) return true;
+    return false;
+#else
+    return false;
+#endif
+}
 
 QRect DesktopHost::attachedGeometry() const
 {

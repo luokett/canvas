@@ -330,6 +330,21 @@ target_link_libraries(video_decode_smoke_test PRIVATE
     Qt6::Multimedia
 )
 
+# 桌面宿主挂载回归测试：模拟 Explorer 重建桌面时壁纸窗口的原生句柄被销毁，
+# 验证 detach/attach 能恢复，而不是报"没有找到 Windows 桌面宿主窗口"。
+add_executable(desktop_host_smoke_test
+    tests/DesktopHostSmokeTest.cpp
+    src/DesktopHost.cpp
+    src/DesktopHost.h
+)
+target_link_libraries(desktop_host_smoke_test PRIVATE Qt6::Widgets)
+target_include_directories(desktop_host_smoke_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+if (WIN32)
+    target_link_libraries(desktop_host_smoke_test PRIVATE user32 dwmapi)
+endif()
+
 # 任务栏效果冒烟测试：不依赖 Qt，可单独跑，用来验证目标机上的任务栏发现、
 # 应用和恢复。带 --hold 时可在保持效果期间做人工目视确认。
 # 该目标目前是唯一使用者：在主程序接入第一个真正生效的机制之前，不把这份

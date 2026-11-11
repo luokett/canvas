@@ -17,6 +17,8 @@ public:
     QRect attachedGeometry() const;
     void detach();
     bool isAttached() const;
+    // 已挂载的壁纸窗口或桌面宿主是否已失效（Explorer 重建桌面后需要重新 attach）。
+    bool needsReattach() const;
     bool isCovered() const;
     void *nativeHost() const;
 
