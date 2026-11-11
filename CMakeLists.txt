@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(DesktopCanvas VERSION 1.2.2 LANGUAGES CXX)
+project(DesktopCanvas VERSION 1.2.3 LANGUAGES CXX)
 
 # 更新检查指向的发布仓库（owner/name）。源码仓库 luokett/canvas 只用于开发，
 # 发布版的 Release 安装包放在 luokett/canvas_release；打包其它渠道时用
