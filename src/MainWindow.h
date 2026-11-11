@@ -92,6 +92,10 @@ private:
     // 预览区正中那条警戒线的显隐 —— 跟着**预览播放器**走（它才知道预览里在放什么）。
     void updatePreviewLoading(bool active, const QString &message);
     void updateDesktopOcclusion();
+    // 把一张壁纸挂到桌面并开始播放；成功返回 true。调用方负责错误提示。
+    bool attachAndPlayDesktop(const WallpaperItem &item);
+    // Explorer 重建桌面宿主后自动重挂当前壁纸，不用用户手动再点"应用壁纸"。
+    void recoverDesktopIfNeeded();
     // 场景壁纸：桌面层收不到鼠标事件，这里高频轮询光标位置 + 钩子按键状态推给 WebWallGL。
     void pushScenePointerFromCursor();
 
@@ -139,6 +143,8 @@ private:
     bool m_occlusionCandidate = false;
     bool m_occlusionState = false;
     int m_occlusionCandidateTicks = 0;
+    // 上次自动恢复桌面壁纸的时间（毫秒），宿主持续不可用时按 5s 冷却重试。
+    qint64 m_lastDesktopRecoveryMs = 0;
     bool m_updatingPresentation = false;
     bool m_trayReady = false;
     bool m_quitting = false;

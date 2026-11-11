@@ -32,7 +32,8 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QPushButton>
-#include <QSettings> 
+#include <QSettings>
+#include <QDateTime>
 #include <QSplitter>
 #include <QDoubleSpinBox>
 #include <QFrame>
@@ -1786,15 +1787,20 @@ void MainWindow::applySelected()
         return;
     }
 
-    m_desktopPlayer->stop();
-    m_desktopHost.detach();
-    m_desktopHost.rememberSystemWallpaper();
-    if (!m_desktopHost.attach(m_desktopPlayer)) {
+    if (!attachAndPlayDesktop(appliedItem)) {
         RoseUi::showMessage(this, QStringLiteral("壁纸设置失败"),
                             QStringLiteral("没有找到 Windows 桌面宿主窗口。"),
                             RoseUi::MessageKind::Warning);
         return;
     }
+}
+
+bool MainWindow::attachAndPlayDesktop(const WallpaperItem &item)
+{
+    m_desktopPlayer->stop();
+    m_desktopHost.detach();
+    m_desktopHost.rememberSystemWallpaper();
+    if (!m_desktopHost.attach(m_desktopPlayer)) return false;
     m_desktopPlayer->setNativeVideoHost(m_desktopHost.nativeHost());
     m_desktopPlayer->setRenderPreferences(m_qualityControl->currentData().toInt(),
                                           m_frameRateControl->currentData().toInt());
@@ -1802,10 +1808,33 @@ void MainWindow::applySelected()
     // 桌面播放器此刻已经 SetParent 到桌面宿主上了，这里再调一次 show() 会让它作为
     // 独立窗口弹出来，表现为预览区上方多一条黑色加载条、还会跟着颤动。
     // 所以只在视频档位需要额外 hide（视频走 mpv 原生子窗口，由 nativeHost 呈现）。
-    m_desktopPlayer->play(appliedItem);
-    if (appliedItem.kind == WallpaperKind::Video) m_desktopPlayer->hide();
-    QSettings().setValue(QStringLiteral("runtime/activeWallpaperId"), appliedItem.id);
+    m_desktopPlayer->play(item);
+    if (item.kind == WallpaperKind::Video) m_desktopPlayer->hide();
+    QSettings().setValue(QStringLiteral("runtime/activeWallpaperId"), item.id);
     updateWebAudioOwnership();
+    return true;
+}
+
+void MainWindow::recoverDesktopIfNeeded()
+{
+    if (!m_desktopPlayer) return;
+
+    const QString activeId = QSettings().value(QStringLiteral("runtime/activeWallpaperId")).toString();
+    if (activeId.isEmpty()) return;
+    const WallpaperItem *active = nullptr;
+    for (const WallpaperItem &item : m_library.items()) {
+        if (item.id == activeId) { active = &item; break; }
+    }
+    // 静态图片不走 DesktopHost，无需恢复；壁纸被移出库时也不再强行复活。
+    if (!active || active->kind == WallpaperKind::Image) return;
+    // 已挂载且句柄有效 = 正常，直接返回；挂载失败后会处于未挂载状态，继续走重试。
+    if (m_desktopHost.isAttached() && !m_desktopHost.needsReattach()) return;
+
+    // 宿主持续不可用时按 5s 冷却重试，避免 250ms 的遮挡轮询反复撞 attach。
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_lastDesktopRecoveryMs < 5000) return;
+    m_lastDesktopRecoveryMs = now;
+    attachAndPlayDesktop(*active);
 }
 
 void MainWindow::stopWallpaper()
@@ -1957,6 +1986,9 @@ void MainWindow::pushScenePointerFromCursor()
 
 void MainWindow::updateDesktopOcclusion()
 {
+    // Explorer 重建桌面宿主（休眠唤醒、explorer 重启）后，壁纸窗口会失效；
+    // 这里自动重挂并恢复播放，不用用户手动再点一次"应用壁纸"。
+    recoverDesktopIfNeeded();
     if (!m_desktopPlayer || !m_desktopHost.isAttached()) return;
     m_desktopHost.syncAttachedGeometry();
     const bool covered = m_desktopHost.isCovered();
