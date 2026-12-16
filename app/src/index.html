@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Canvas</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="主导航">
+        <div class="brand-mark" aria-hidden="true">C</div>
+        <nav class="nav-list">
+          <button class="nav-item is-active" type="button" data-view="library" aria-current="page" title="壁纸库">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3.5" y="4.5" width="17" height="15" rx="1"></rect>
+              <path d="M3.5 15.5 9 10l4.5 4.5 2.5-2.5 4.5 4.5"></path>
+              <circle cx="15.5" cy="8.5" r="1"></circle>
+            </svg>
+            <span>壁纸库</span>
+          </button>
+          <button class="nav-item" type="button" data-view="settings" title="设置">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path>
+              <circle cx="16" cy="7" r="2"></circle>
+              <circle cx="8" cy="17" r="2"></circle>
+            </svg>
+            <span>设置</span>
+          </button>
+        </nav>
+        <span class="sidebar-version">01</span>
+      </aside>
+
+      <div class="workspace">
+        <header class="topbar">
+          <div class="topbar-title">
+            <h1>Canvas</h1>
+            <span class="view-label" id="view-label">壁纸库</span>
+          </div>
+          <div class="host-controls">
+            <div class="host-state" role="status">
+              <span class="status-dot" id="host-dot"></span>
+              <span id="host-status-text">正在连接</span>
+            </div>
+            <span class="control-divider" aria-hidden="true"></span>
+            <button class="text-button" id="pause-button" type="button" disabled>暂停</button>
+          </div>
+        </header>
+
+        <main class="main-content">
+          <section id="library-view" class="view" aria-labelledby="library-heading">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">LIBRARY</p>
+                <h2 id="library-heading">壁纸库</h2>
+              </div>
+              <span class="item-count" id="item-count">00</span>
+            </div>
+
+            <div class="library-grid" id="wallpaper-grid" aria-live="polite"></div>
+
+            <div class="empty-state" id="empty-state" hidden>
+              <svg viewBox="0 0 48 48" aria-hidden="true">
+                <rect x="7.5" y="9.5" width="33" height="29" rx="1"></rect>
+                <path d="M7.5 30 18 20l9 8 5-5 8.5 8M24 15v9M19.5 19.5h9"></path>
+              </svg>
+              <h3>建立你的画布</h3>
+              <p>导入本地壁纸，或将文件拖放到此处</p>
+              <button class="outline-button" id="empty-import-button" type="button">导入壁纸</button>
+            </div>
+          </section>
+
+          <section id="settings-view" class="view settings-view" aria-labelledby="settings-heading" hidden>
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">PREFERENCES</p>
+                <h2 id="settings-heading">设置</h2>
+              </div>
+            </div>
+
+            <form id="settings-form" class="settings-form">
+              <fieldset class="setting-group">
+                <legend>暂停策略</legend>
+                <p class="group-description">在合适的场景停止渲染，降低后台资源占用。</p>
+
+                <label class="setting-row" for="pause-fullscreen">
+                  <span>
+                    <span class="setting-name">全屏应用</span>
+                    <span class="setting-description">检测到全屏窗口时暂停</span>
+                  </span>
+                  <span class="switch">
+                    <input id="pause-fullscreen" name="pause_on_fullscreen" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <label class="setting-row" for="pause-lockscreen">
+                  <span>
+                    <span class="setting-name">锁屏</span>
+                    <span class="setting-description">系统锁定时暂停</span>
+                  </span>
+                  <span class="switch">
+                    <input id="pause-lockscreen" name="pause_on_lock_screen" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <label class="setting-row" for="pause-battery">
+                  <span>
+                    <span class="setting-name">电池供电</span>
+                    <span class="setting-description">使用电池时暂停动态壁纸</span>
+                  </span>
+                  <span class="switch">
+                    <input id="pause-battery" name="pause_on_battery" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+              </fieldset>
+
+              <fieldset class="setting-group">
+                <legend>播放</legend>
+                <div class="setting-row range-row">
+                  <label for="fps-limit">
+                    <span class="setting-name">帧率上限</span>
+                    <span class="setting-description">限制动态壁纸的最高帧率</span>
+                  </label>
+                  <output class="fps-output" id="fps-output" for="fps-limit">30 FPS</output>
+                </div>
+                <div class="range-control">
+                  <input id="fps-limit" name="fps_limit" type="range" min="0" max="3" step="1" value="2" />
+                  <div class="range-labels" aria-hidden="true">
+                    <span>15</span><span>24</span><span>30</span><span>60</span>
+                  </div>
+                </div>
+
+                <label class="setting-row" for="muted">
+                  <span>
+                    <span class="setting-name">静音</span>
+                    <span class="setting-description">关闭壁纸音频输出</span>
+                  </span>
+                  <span class="switch">
+                    <input id="muted" name="muted" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+              </fieldset>
+
+              <fieldset class="setting-group">
+                <legend>系统</legend>
+                <label class="setting-row" for="auto-start">
+                  <span>
+                    <span class="setting-name">开机自启</span>
+                    <span class="setting-description">登录 Windows 后启动 Canvas</span>
+                  </span>
+                  <span class="switch">
+                    <input id="auto-start" name="auto_start" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+              </fieldset>
+            </form>
+          </section>
+        </main>
+
+        <footer class="statusbar">
+          <div class="drop-hint" id="drop-hint">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 2v8M5 7l3 3 3-3M3 12.5h10"></path>
+            </svg>
+            <span>拖放文件以导入</span>
+          </div>
+          <span class="footer-message" id="footer-message" role="status">就绪</span>
+          <span class="runtime-label">HOST / LOCAL</span>
+        </footer>
+      </div>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

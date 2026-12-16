@@ -1,0 +1,22 @@
+{
+  // index.html 直接加载 ./main.js。
+  // 发布前运行 `npx tsc`：rootDir 与 outDir 同为 src，生成 main.js / api.js；
+  // 生成文件应加入 .gitignore（src/*.js），不要提交编译产物。
+  // `npm run typecheck` 仅检查类型，不会生成文件。
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "rootDir": "src",
+    "outDir": "src",
+    "strict": true,
+    "noEmit": false,
+    "sourceMap": false,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": []
+}

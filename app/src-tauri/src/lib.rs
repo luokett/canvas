@@ -12,9 +12,9 @@ use std::sync::Mutex;
 
 use tauri::{Manager, State};
 
-use canvas_core::ipc::{HostCommand, HostEvent, HostStatus};
 #[cfg(windows)]
 use canvas_core::ipc::encode_line;
+use canvas_core::ipc::{HostCommand, HostEvent, HostStatus};
 use canvas_core::{importer, Config, Library, WallpaperItem};
 
 /// host 命名管道名（与 canvas-host 侧约定一致）。
@@ -174,4 +174,106 @@ fn status_from_host() -> Result<HostStatus, String> {
 
 /// 列出壁纸库全部条目（只读内存副本，不碰磁盘，切页零延迟）。
 #[tauri::command]
-fn list_wallpapers(state: State<'_, AppState>)
+fn list_wallpapers(state: State<'_, AppState>) -> Result<Vec<WallpaperItem>, String> {
+    let lib = state.library.lock().map_err(|_| lock_poisoned())?;
+    Ok(lib.items().to_vec())
+}
+
+/// 导入一个文件/目录到壁纸库，返回导入的条目。
+#[tauri::command]
+fn import_wallpaper(state: State<'_, AppState>, path: String) -> Result<WallpaperItem, String> {
+    let item = importer::import_path(Path::new(&path)).map_err(|e| e.to_string())?;
+    let mut lib = state.library.lock().map_err(|_| lock_poisoned())?;
+    if lib.contains_same_content(&item) {
+        return Err("库中已有相同内容的壁纸".to_string());
+    }
+    lib.add_or_update(item.clone()).map_err(|e| e.to_string())?;
+    Ok(item)
+}
+
+/// 设为当前壁纸：查库 → 经命名管道发给 canvas-host。
+#[tauri::command]
+fn set_wallpaper(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let item = {
+        let lib = state.library.lock().map_err(|_| lock_poisoned())?;
+        lib.get(&id)
+            .cloned()
+            .ok_or_else(|| "壁纸不存在".to_string())?
+    };
+    send_to_host(&HostCommand::SetWallpaper { item })?;
+    Ok(())
+}
+
+#[tauri::command]
+fn pause_host() -> Result<(), String> {
+    send_to_host(&HostCommand::Pause)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn resume_host() -> Result<(), String> {
+    send_to_host(&HostCommand::Resume)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_status() -> Result<HostStatus, String> {
+    status_from_host()
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, AppState>) -> Result<Config, String> {
+    Config::load(&state.config_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_config(state: State<'_, AppState>, config: Config) -> Result<(), String> {
+    config.save(&state.config_path).map_err(|e| e.to_string())?;
+    // library_path 可能被改：同步内存状态，下次导入落到新库文件。
+    let new_path = resolve_library_path(&config);
+    let mut cur = state.library_path.lock().map_err(|_| lock_poisoned())?;
+    if *cur != new_path {
+        let lib = Library::load(&new_path).map_err(|e| e.to_string())?;
+        *state.library.lock().map_err(|_| lock_poisoned())? = lib;
+        *cur = new_path;
+    }
+    // 帧率/静音即时下发 host，不等重启。
+    let _ = send_to_host(&HostCommand::SetFpsCap {
+        fps: config.fps_cap,
+    });
+    let _ = send_to_host(&HostCommand::SetMuted {
+        muted: config.muted,
+    });
+    Ok(())
+}
+
+pub fn run() {
+    let config_path = Config::default_path();
+    let config = Config::load(&config_path).unwrap_or_default();
+    let library_path = resolve_library_path(&config);
+    let library = Library::load(&library_path)
+        .unwrap_or_else(|_| Library::load(Path::new("library.json")).expect("empty library"));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| {
+            app.manage(AppState {
+                library: Mutex::new(library),
+                config_path,
+                library_path: Mutex::new(library_path),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_wallpapers,
+            import_wallpaper,
+            set_wallpaper,
+            pause_host,
+            resume_host,
+            get_status,
+            get_config,
+            save_config
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running canvas-app");
+}
