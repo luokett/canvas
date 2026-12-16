@@ -79,7 +79,9 @@ mod tests {
     #[test]
     fn command_round_trip() {
         let commands = vec![
-            HostCommand::SetWallpaper { item: sample_item() },
+            HostCommand::SetWallpaper {
+                item: sample_item(),
+            },
             HostCommand::Pause,
             HostCommand::Resume,
             HostCommand::Stop,

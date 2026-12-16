@@ -34,7 +34,9 @@ impl HostState {
                 self.status.paused_reason = None;
                 self.config.current_wallpaper_id = Some(item.id.clone());
                 vec![
-                    HostEvent::WallpaperChanged { id: item.id.clone() },
+                    HostEvent::WallpaperChanged {
+                        id: item.id.clone(),
+                    },
                     self.status_event(),
                 ]
             }

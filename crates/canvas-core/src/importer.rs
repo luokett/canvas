@@ -176,11 +176,7 @@ fn import_directory(path: &Path) -> Result<WallpaperItem> {
     ))
 }
 
-fn required_project_file(
-    directory: &Path,
-    project: &Value,
-    project_type: &str,
-) -> Result<PathBuf> {
+fn required_project_file(directory: &Path, project: &Value, project_type: &str) -> Result<PathBuf> {
     existing_project_file(directory, project.get("file")).ok_or_else(|| {
         CoreError::Unsupported(format!(
             "{project_type} 项目 {} 的 file 字段缺失或文件不存在",
@@ -220,9 +216,7 @@ fn new_item(
 
 fn wallpaper_id(path: &Path) -> String {
     // 优先使用 canonicalize 消除相对路径和 `.` 等差异；失败时仍保持稳定 ID。
-    let normalized = path
-        .canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf());
+    let normalized = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let normalized = normalized.to_string_lossy();
     format!("{:016x}", fnv1a(normalized.as_bytes()))
 }
@@ -298,9 +292,6 @@ mod tests {
         let path = directory.path().join("notes.txt");
         fs::write(&path, b"notes").unwrap();
 
-        assert!(matches!(
-            import_path(&path),
-            Err(CoreError::Unsupported(_))
-        ));
+        assert!(matches!(import_path(&path), Err(CoreError::Unsupported(_))));
     }
 }

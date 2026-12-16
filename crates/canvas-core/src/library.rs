@@ -163,7 +163,10 @@ mod tests {
         let mut lib3 = Library::load(&lib_path).expect("reload3");
         assert!(lib3.remove("a").expect("remove a"));
         assert!(!lib3.remove("missing").expect("remove missing"));
-        assert!(Library::load(&lib_path).expect("reload empty").items().is_empty());
+        assert!(Library::load(&lib_path)
+            .expect("reload empty")
+            .items()
+            .is_empty());
     }
 
     #[test]

@@ -31,15 +31,13 @@ mod imp {
     use std::ffi::c_void;
     use std::io;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{
-        BOOL, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM,
-    };
+    use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::Graphics::Gdi::HBRUSH;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_READ, KEY_WRITE, REG_SZ, REG_VALUE_TYPE,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -100,8 +98,8 @@ mod imp {
 
     fn find_wallpaper_host() -> io::Result<HWND> {
         unsafe {
-            let progman = FindWindowW(w!("Progman"), None)
-                .map_err(|_| io_error("找不到 Progman"))?;
+            let progman =
+                FindWindowW(w!("Progman"), None).map_err(|_| io_error("找不到 Progman"))?;
             let mut result = 0usize;
             // 未公开但长期由 Explorer 使用的消息，用于分离壁纸 WorkerW。
             let _ = SendMessageTimeoutW(
@@ -164,7 +162,8 @@ mod imp {
         fn create_wallpaper_window(&mut self) -> io::Result<()> {
             unsafe {
                 let host = hwnd(self.worker.ok_or_else(|| io_error("没有桌面宿主"))?);
-                let module = GetModuleHandleW(None).map_err(|_| io_error("GetModuleHandleW 失败"))?;
+                let module =
+                    GetModuleHandleW(None).map_err(|_| io_error("GetModuleHandleW 失败"))?;
                 let instance = module.into();
                 let class = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -203,8 +202,7 @@ mod imp {
                 // SetParent 成功后 window 的生命周期由本结构显式管理，不使用窗口所有权智能指针。
                 SetParent(window, host).map_err(|_| io_error("SetParent 失败"))?;
                 let insert_after = if class_name(host) == "SHELLDLL_DefView" {
-                    FindWindowExW(host, None, w!("SysListView32"), None)
-                        .unwrap_or(HWND_BOTTOM)
+                    FindWindowExW(host, None, w!("SysListView32"), None).unwrap_or(HWND_BOTTOM)
                 } else {
                     HWND_BOTTOM
                 };
@@ -249,7 +247,8 @@ mod imp {
         }
 
         pub fn window_handle(&self) -> Option<isize> {
-            self.window.filter(|raw| unsafe { IsWindow(hwnd(*raw)).as_bool() })
+            self.window
+                .filter(|raw| unsafe { IsWindow(hwnd(*raw)).as_bool() })
         }
 
         pub fn sync_geometry(&self) -> io::Result<()> {
@@ -257,7 +256,8 @@ mod imp {
             let window = self.window.ok_or_else(|| io_error("没有壁纸窗口"))?;
             unsafe {
                 let mut rect = RECT::default();
-                GetClientRect(hwnd(worker), &mut rect).map_err(|_| io_error("GetClientRect 失败"))?;
+                GetClientRect(hwnd(worker), &mut rect)
+                    .map_err(|_| io_error("GetClientRect 失败"))?;
                 MoveWindow(
                     hwnd(window),
                     0,
@@ -406,8 +406,12 @@ mod imp {
             return (!search.covered).into();
         }
         match class_name(window).as_str() {
-            "Progman" | "WorkerW" | "SHELLDLL_DefView" | "Shell_TrayWnd"
-            | "Shell_SecondaryTrayWnd" | "CanvasWallpaperWnd" => return true.into(),
+            "Progman"
+            | "WorkerW"
+            | "SHELLDLL_DefView"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "CanvasWallpaperWnd" => return true.into(),
             _ => {}
         }
 
@@ -453,7 +457,10 @@ pub use imp::*;
 #[cfg(not(windows))]
 impl DesktopHost {
     fn unsupported() -> std::io::Error {
-        std::io::Error::new(std::io::ErrorKind::Unsupported, "desktop host is Windows only")
+        std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "desktop host is Windows only",
+        )
     }
 
     pub fn attach(&mut self) -> std::io::Result<()> {

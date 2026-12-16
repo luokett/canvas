@@ -43,7 +43,8 @@ pub fn spawn(tx: Sender<TrayAction>) {
             } else if event.id == open_id {
                 if let Ok(executable) = std::env::current_exe() {
                     if let Some(directory) = executable.parent() {
-                        let _ = std::process::Command::new(directory.join("canvas-app.exe")).spawn();
+                        let _ =
+                            std::process::Command::new(directory.join("canvas-app.exe")).spawn();
                     }
                 }
                 let _ = tx.send(TrayAction::OpenPanel);

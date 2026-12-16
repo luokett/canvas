@@ -73,10 +73,8 @@ mod imp {
                 let mut buffer = [0u8; 4096];
                 loop {
                     let mut read = 0u32;
-                    let ok = unsafe {
-                        ReadFile(pipe, Some(&mut buffer), Some(&mut read), None)
-                    }
-                    .is_ok();
+                    let ok =
+                        unsafe { ReadFile(pipe, Some(&mut buffer), Some(&mut read), None) }.is_ok();
                     if !ok || read == 0 {
                         break;
                     }
@@ -229,5 +227,8 @@ pub fn serve(_command_tx: Sender<HostCommand>, _status: Arc<Mutex<HostStatus>>) 
 
 #[cfg(not(any(windows, unix)))]
 pub fn send_command(_cmd: &HostCommand) -> io::Result<Option<HostEvent>> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "ipc unsupported"))
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "ipc unsupported",
+    ))
 }

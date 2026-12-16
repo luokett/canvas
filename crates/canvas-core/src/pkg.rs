@@ -61,9 +61,8 @@ impl ScenePackage {
 
             let mut name_bytes = vec![0_u8; name_len as usize];
             file.read_exact(&mut name_bytes)?;
-            let name = String::from_utf8(name_bytes).map_err(|_| {
-                invalid_package(path, "条目名不是有效 UTF-8")
-            })?;
+            let name = String::from_utf8(name_bytes)
+                .map_err(|_| invalid_package(path, "条目名不是有效 UTF-8"))?;
 
             let offset = u64::from(read_u32(&mut file, path)?);
             let size = u64::from(read_u32(&mut file, path)?);
@@ -75,14 +74,9 @@ impl ScenePackage {
             let end = data_offset
                 .checked_add(entry.offset)
                 .and_then(|start| start.checked_add(entry.size))
-                .ok_or_else(|| {
-                    invalid_package(path, format!("条目 {name:?} 的偏移溢出"))
-                })?;
+                .ok_or_else(|| invalid_package(path, format!("条目 {name:?} 的偏移溢出")))?;
             if end > file_len {
-                return Err(invalid_package(
-                    path,
-                    format!("条目 {name:?} 超出文件末尾"),
-                ));
+                return Err(invalid_package(path, format!("条目 {name:?} 超出文件末尾")));
             }
         }
 
@@ -104,14 +98,10 @@ impl ScenePackage {
     /// 每次仅 seek 并读取请求的资源，避免常驻整个 pkg 数据区。
     pub fn read_file(&self, name: &str) -> Result<Vec<u8>> {
         let entry = self.entries.get(name).ok_or_else(|| {
-            CoreError::NotFound(format!(
-                "包 {} 中不存在条目 {name:?}",
-                self.path.display()
-            ))
+            CoreError::NotFound(format!("包 {} 中不存在条目 {name:?}", self.path.display()))
         })?;
-        let size = usize::try_from(entry.size).map_err(|_| {
-            invalid_package(&self.path, format!("条目 {name:?} 过大，无法寻址"))
-        })?;
+        let size = usize::try_from(entry.size)
+            .map_err(|_| invalid_package(&self.path, format!("条目 {name:?} 过大，无法寻址")))?;
         let absolute_offset = self
             .data_offset
             .checked_add(entry.offset)

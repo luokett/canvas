@@ -38,12 +38,9 @@ mod imp {
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::System::Power::{
-        GetSystemPowerStatus, SYSTEM_POWER_STATUS,
-    };
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows::Win32::System::RemoteDesktop::{
-        WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
-        NOTIFY_FOR_THIS_SESSION,
+        WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -114,8 +111,8 @@ mod imp {
             return;
         }
         let mut status = SYSTEM_POWER_STATUS::default();
-        let battery = unsafe { GetSystemPowerStatus(&mut status).is_ok() }
-            && status.ACLineStatus == 0;
+        let battery =
+            unsafe { GetSystemPowerStatus(&mut status).is_ok() } && status.ACLineStatus == 0;
         if let Ok(mut state) = flags().lock() {
             if state.battery != battery {
                 state.battery = battery;

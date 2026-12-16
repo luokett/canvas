@@ -183,7 +183,10 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn run_windows(config: canvas_core::config::Config, wallpaper: Option<PathBuf>) -> std::io::Result<()> {
+fn run_windows(
+    config: canvas_core::config::Config,
+    wallpaper: Option<PathBuf>,
+) -> std::io::Result<()> {
     let (app_tx, app_rx) = std::sync::mpsc::channel::<AppMessage>();
     let (command_tx, command_rx) = std::sync::mpsc::channel::<HostCommand>();
 
@@ -211,8 +214,7 @@ fn run_windows(config: canvas_core::config::Config, wallpaper: Option<PathBuf>) 
         let app_tx = app_tx.clone();
         monitor::spawn(
             config.clone(),
-            std::sync::mpsc::channel::<monitor::MonitorEvent>()
-                .0,
+            std::sync::mpsc::channel::<monitor::MonitorEvent>().0,
         );
         // 使用独立事件通道，避免监控实现依赖主循环消息类型。
         let (monitor_tx, monitor_rx) = std::sync::mpsc::channel();
@@ -324,8 +326,12 @@ fn run_windows(config: canvas_core::config::Config, wallpaper: Option<PathBuf>) 
                         player.stop().ok();
                         monitor::set_playing(false);
                     }
-                    HostCommand::SetFpsCap { fps } => { player.set_fps_cap(*fps).ok(); }
-                    HostCommand::SetMuted { muted } => { player.set_muted(*muted).ok(); }
+                    HostCommand::SetFpsCap { fps } => {
+                        player.set_fps_cap(*fps).ok();
+                    }
+                    HostCommand::SetMuted { muted } => {
+                        player.set_muted(*muted).ok();
+                    }
                     HostCommand::GetStatus => {}
                 }
 
