@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/canvas-core", "crates/canvas-host", "app/src-tauri"]
+# Tauri app 需要 WebKitGTK(仅 Linux 构建时)，默认只构建 core+host；
+# Windows 上 `cargo build -p canvas-app` 即可。CI/本机验证用 default-members。
+default-members = ["crates/canvas-core", "crates/canvas-host"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# 降开销：release 瘦身 + 单 codegen-unit 优化。panic=abort 减小体积，
+# 但 host 常驻进程宁可 unwind 保命，故不设 panic。
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

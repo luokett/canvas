@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Canvas",
+  "version": "0.1.0",
+  "identifier": "fun.luonew.canvas",
+  "build": {
+    "frontendDist": "../src",
+    "beforeDevCommand": "echo no-build-step",
+    "beforeBuildCommand": "echo no-build-step"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Canvas",
+        "width": 1080,
+        "height": 720,
+        "minWidth": 860,
+        "minHeight": 560,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "backgroundColor": "#0e0f11",
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost data:; connect-src ipc: http://ipc.localhost; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"]
+  }
+}

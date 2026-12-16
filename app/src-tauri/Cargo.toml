@@ -1,0 +1,26 @@
+[package]
+name = "canvas-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Canvas 控制面板（Tauri 2 界面进程）"
+
+[lib]
+# 库名与 main.rs 解耦：main.rs 只做入口转发，Tauri 的 generate_context 依赖 lib 形态
+name = "canvas_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# 界面层只需要 Tauri 运行时与 dialog 插件（选文件）；不引任何前端构建工具链
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+# 与 core 共享 serde 版本，避免 workspace 内重复编译
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+
+# 壁纸库 / 配置 / IPC 协议全部复用 canvas-core，界面进程不重复实现业务逻辑
+canvas-core = { path = "../../crates/canvas-core" }
