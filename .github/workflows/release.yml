@@ -1,0 +1,91 @@
+name: Windows Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rust-rewrite]
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Download libmpv dev package
+        shell: pwsh
+        run: |
+          $url = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z"
+          Invoke-WebRequest -Uri $url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv-dev -y | Out-Null
+          if (-not (Test-Path mpv-dev/libmpv-2.dll)) { throw "libmpv-2.dll missing" }
+          Get-ChildItem mpv-dev
+
+      - name: Generate mpv.lib for MSVC
+        shell: pwsh
+        run: |
+          # dev 包只有 MinGW 的 libmpv.dll.a；MSVC 链接需要 mpv.lib，
+          # 从 libmpv-2.dll 导出表生成 .def 再用 lib.exe 建导入库。
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $libexe  = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\lib.exe" | Select-Object -First 1
+          if (-not $dumpbin -or -not $libexe) { throw "MSVC tools not found" }
+          $exports = & $dumpbin.FullName /exports mpv-dev/libmpv-2.dll
+          $names = $exports | ForEach-Object {
+            if ($_ -match '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(\S+)') { $Matches[1] }
+          }
+          if (-not $names) { throw "no exports parsed" }
+          "LIBRARY libmpv-2" | Set-Content mpv.def
+          "EXPORTS" | Add-Content mpv.def
+          $names | Add-Content mpv.def
+          & $libexe.FullName /def:mpv.def /machine:x64 /out:mpv-dev/mpv.lib
+          if (-not (Test-Path mpv-dev/mpv.lib)) { throw "mpv.lib generation failed" }
+          "LIB=$PWD\mpv-dev;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "mpv.lib ready, exports: $($names.Count)"
+
+      - name: Build canvas-host
+        shell: pwsh
+        run: cargo build --release -p canvas-host
+
+      - name: Build frontend
+        shell: pwsh
+        working-directory: app
+        run: |
+          npm ci
+          npx tsc
+
+      - name: Build canvas-app
+        shell: pwsh
+        run: cargo build --release -p canvas-app
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/canvas-host.exe dist/
+          Copy-Item target/release/canvas-app.exe dist/
+          Copy-Item mpv-dev/libmpv-2.dll dist/
+          Copy-Item README.md dist/
+          Get-ChildItem dist
+          Compress-Archive -Path dist/* -DestinationPath canvas-rust-windows-x64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: canvas-rust-windows-x64
+          path: canvas-rust-windows-x64.zip
+          if-no-files-found: error
