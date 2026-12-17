@@ -8,6 +8,9 @@ license.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+# 更新检查的阻塞式 HTTP：ureq 轻量无 tokio；native-tls 在 Windows 走系统
+# schannel、Linux 走 OpenSSL，避免 rustls/ring 的交叉编译 C 工具链负担。
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
 
 [dev-dependencies]
 tempfile = "3"

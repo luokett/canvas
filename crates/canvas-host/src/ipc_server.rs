@@ -1,4 +1,5 @@
-use canvas_core::ipc::{decode_command, encode_line, HostCommand, HostEvent, HostStatus};
+use crate::command::{parse_line, HostAction};
+use canvas_core::ipc::{encode_line, HostCommand, HostEvent, HostStatus};
 use std::io;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -26,10 +27,9 @@ fn status_event(status: &Arc<Mutex<HostStatus>>) -> HostEvent {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::ffi::c_void;
     use std::io::{Read, Write};
     use windows::core::w;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Storage::FileSystem::{
         FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX,
     };
@@ -40,7 +40,7 @@ mod imp {
 
     const PIPE_PATH: &str = r"\\.\pipe\canvas-host";
 
-    pub fn serve(command_tx: Sender<HostCommand>, status: Arc<Mutex<HostStatus>>) {
+    pub fn serve(command_tx: Sender<HostAction>, status: Arc<Mutex<HostStatus>>) {
         std::thread::spawn(move || {
             // 使用 Win32 阻塞命名管道：std::fs 打开管道路径不能完成可靠的服务端 accept。
             loop {
@@ -88,19 +88,17 @@ mod imp {
                     .ok()
                     .and_then(|text| text.lines().next())
                 {
-                    Some(line) => match decode_command(line) {
-                        Ok(command) => {
-                            let response = if matches!(command, HostCommand::GetStatus) {
+                    Some(line) => match parse_line(line) {
+                        Ok(action) => {
+                            let response = if action.is_get_status() {
                                 Some(status_event(&status))
                             } else {
                                 None
                             };
-                            let _ = command_tx.send(command);
+                            let _ = command_tx.send(action);
                             response
                         }
-                        Err(error) => Some(HostEvent::Error {
-                            message: error.to_string(),
-                        }),
+                        Err(error) => Some(HostEvent::Error { message: error }),
                     },
                     None => Some(HostEvent::Error {
                         message: "empty IPC request".to_string(),
@@ -159,7 +157,7 @@ mod imp {
 
     const SOCKET_PATH: &str = "/tmp/canvas-host.sock";
 
-    pub fn serve(command_tx: Sender<HostCommand>, status: Arc<Mutex<HostStatus>>) {
+    pub fn serve(command_tx: Sender<HostAction>, status: Arc<Mutex<HostStatus>>) {
         std::thread::spawn(move || {
             let _ = std::fs::remove_file(SOCKET_PATH);
             let listener = match UnixListener::bind(SOCKET_PATH) {
@@ -174,7 +172,7 @@ mod imp {
 
     fn handle_stream(
         stream: UnixStream,
-        command_tx: &Sender<HostCommand>,
+        command_tx: &Sender<HostAction>,
         status: &Arc<Mutex<HostStatus>>,
     ) {
         let mut reader = BufReader::new(stream);
@@ -183,19 +181,17 @@ mod imp {
             return;
         }
         let mut stream = reader.into_inner();
-        match decode_command(line.trim()) {
-            Ok(HostCommand::GetStatus) => {
+        match parse_line(line.trim()) {
+            Ok(action) if action.is_get_status() => {
                 if let Ok(bytes) = encoded(&status_event(status)) {
                     let _ = stream.write_all(&bytes);
                 }
             }
-            Ok(cmd) => {
-                let _ = command_tx.send(cmd);
+            Ok(action) => {
+                let _ = command_tx.send(action);
             }
             Err(e) => {
-                let ev = HostEvent::Error {
-                    message: e.to_string(),
-                };
+                let ev = HostEvent::Error { message: e };
                 if let Ok(bytes) = encoded(&ev) {
                     let _ = stream.write_all(&bytes);
                 }
@@ -223,7 +219,7 @@ mod imp {
 pub use imp::{send_command, serve};
 
 #[cfg(not(any(windows, unix)))]
-pub fn serve(_command_tx: Sender<HostCommand>, _status: Arc<Mutex<HostStatus>>) {}
+pub fn serve(_command_tx: Sender<HostAction>, _status: Arc<Mutex<HostStatus>>) {}
 
 #[cfg(not(any(windows, unix)))]
 pub fn send_command(_cmd: &HostCommand) -> io::Result<Option<HostEvent>> {

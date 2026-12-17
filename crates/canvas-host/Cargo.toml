@@ -16,6 +16,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Power",
@@ -30,3 +31,14 @@ windows = { version = "0.58", features = [
 ] }
 libmpv2 = "4"
 tray-icon = "0.19"
+# 网页/场景壁纸的 WebView2 COM 绑定。webview2-com 0.39 绑定 windows 0.62，
+# 与上面宿主其余代码用的 0.58 并存：跨界只传 isize 句柄/矩形，不混用类型。
+webview2-com = "0.39"
+windows62 = { package = "windows", version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

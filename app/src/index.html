@@ -8,173 +8,355 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
+    <!-- 环境光晕：纯 CSS 渐变，无图片资源，零额外开销 -->
+    <div class="ambient" aria-hidden="true">
+      <span class="ambient-glow glow-a"></span>
+      <span class="ambient-glow glow-b"></span>
+    </div>
+
     <div class="app-shell">
+      <!-- ======================= 侧栏 ======================= -->
       <aside class="sidebar" aria-label="主导航">
-        <div class="brand-mark" aria-hidden="true">C</div>
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 16.5 9.5 10l4 4 2.5-2.5L21 16.5"/><circle cx="16.6" cy="8.4" r="1.15"/></svg>
+          </span>
+          <span class="brand-text">
+            <strong>Canvas</strong>
+            <small>动态壁纸</small>
+          </span>
+        </div>
+
         <nav class="nav-list">
-          <button class="nav-item is-active" type="button" data-view="library" aria-current="page" title="壁纸库">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="3.5" y="4.5" width="17" height="15" rx="1"></rect>
-              <path d="M3.5 15.5 9 10l4.5 4.5 2.5-2.5 4.5 4.5"></path>
-              <circle cx="15.5" cy="8.5" r="1"></circle>
-            </svg>
+          <button class="nav-item is-active" type="button" data-view="library" aria-current="page">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 15.5 9 10l4.5 4.5 2.5-2.5 4.5 4.5"/><circle cx="15.8" cy="8.6" r="1.1"/></svg>
             <span>壁纸库</span>
+            <span class="nav-badge" id="nav-library-count">0</span>
           </button>
-          <button class="nav-item" type="button" data-view="settings" title="设置">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path>
-              <circle cx="16" cy="7" r="2"></circle>
-              <circle cx="8" cy="17" r="2"></circle>
-            </svg>
+          <button class="nav-item" type="button" data-view="settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17.5 7H20M4 17h3.5M12 17h8"/><circle cx="15.2" cy="7" r="2.1"/><circle cx="9.7" cy="17" r="2.1"/></svg>
             <span>设置</span>
           </button>
         </nav>
-        <span class="sidebar-version">01</span>
+
+        <div class="sidebar-spacer"></div>
+
+        <!-- Host 状态卡 -->
+        <section class="host-card" aria-label="渲染引擎状态">
+          <div class="host-row">
+            <span class="status-dot" id="host-dot"></span>
+            <span class="host-state-text" id="host-status-text">正在连接…</span>
+          </div>
+          <p class="host-current" id="host-current-text">尚未应用壁纸</p>
+          <div class="host-actions">
+            <button class="btn btn-ghost btn-small" id="pause-button" type="button" disabled>暂停</button>
+            <button class="btn btn-ghost btn-small" id="refresh-button" type="button" title="重新读取壁纸库与状态">刷新</button>
+          </div>
+        </section>
+
+        <button class="update-link" id="sidebar-update-button" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 3.5v4h-4"/></svg>
+          <span>检查更新</span>
+          <span class="update-version">v0.1.0</span>
+        </button>
       </aside>
 
+      <!-- ======================= 主区 ======================= -->
       <div class="workspace">
         <header class="topbar">
           <div class="topbar-title">
-            <h1>Canvas</h1>
-            <span class="view-label" id="view-label">壁纸库</span>
+            <h1 id="view-title">壁纸库</h1>
+            <p id="view-subtitle">把桌面变成一块活的画布</p>
           </div>
-          <div class="host-controls">
-            <div class="host-state" role="status">
-              <span class="status-dot" id="host-dot"></span>
-              <span id="host-status-text">正在连接</span>
-            </div>
-            <span class="control-divider" aria-hidden="true"></span>
-            <button class="text-button" id="pause-button" type="button" disabled>暂停</button>
+          <div class="topbar-actions">
+            <label class="search-box">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+              <input id="search-input" type="search" placeholder="搜索壁纸…" autocomplete="off" spellcheck="false" />
+              <kbd>/</kbd>
+            </label>
+            <button class="btn btn-ghost" id="import-folder-button" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2.5h8A1.5 1.5 0 0 1 20.5 10v7A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17Z"/></svg>
+              导入文件夹
+            </button>
+            <button class="btn btn-primary" id="import-files-button" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/></svg>
+              导入壁纸
+            </button>
           </div>
         </header>
 
-        <main class="main-content">
-          <section id="library-view" class="view" aria-labelledby="library-heading">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">LIBRARY</p>
-                <h2 id="library-heading">壁纸库</h2>
+        <main class="main-content" id="main-content">
+          <!-- ============ 壁纸库 ============ -->
+          <section id="library-view" class="view" aria-label="壁纸库">
+            <div class="library-toolbar">
+              <div class="filter-pills" role="tablist" aria-label="按类型筛选" id="filter-pills">
+                <button class="pill is-active" type="button" data-filter="all" role="tab" aria-selected="true">全部</button>
+                <button class="pill" type="button" data-filter="image" role="tab" aria-selected="false">图片</button>
+                <button class="pill" type="button" data-filter="video" role="tab" aria-selected="false">视频</button>
+                <button class="pill" type="button" data-filter="scene" role="tab" aria-selected="false">场景</button>
+                <button class="pill" type="button" data-filter="web" role="tab" aria-selected="false">网页</button>
               </div>
-              <span class="item-count" id="item-count">00</span>
+              <span class="item-count" id="item-count"></span>
+            </div>
+
+            <!-- 播放列表条：有内容时出现 -->
+            <div class="playlist-bar" id="playlist-bar" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h13M4 12h13M4 18h7"/><path d="m16.5 15.5 5 2.5-5 2.5Z"/></svg>
+              <span class="playlist-summary" id="playlist-summary"></span>
+              <span class="playlist-spacer"></span>
+              <button class="btn btn-ghost btn-small" id="playlist-clear-button" type="button">清空</button>
+              <button class="btn btn-primary btn-small" id="playlist-apply-button" type="button">应用轮换</button>
             </div>
 
             <div class="library-grid" id="wallpaper-grid" aria-live="polite"></div>
 
+            <div class="load-more-row" id="load-more-row" hidden>
+              <button class="btn btn-ghost" id="load-more-button" type="button">加载更多</button>
+              <span class="load-more-hint" id="load-more-hint"></span>
+            </div>
+
             <div class="empty-state" id="empty-state" hidden>
-              <svg viewBox="0 0 48 48" aria-hidden="true">
-                <rect x="7.5" y="9.5" width="33" height="29" rx="1"></rect>
-                <path d="M7.5 30 18 20l9 8 5-5 8.5 8M24 15v9M19.5 19.5h9"></path>
-              </svg>
-              <h3>建立你的画布</h3>
-              <p>导入本地壁纸，或将文件拖放到此处</p>
-              <button class="outline-button" id="empty-import-button" type="button">导入壁纸</button>
+              <div class="empty-art" aria-hidden="true">
+                <svg viewBox="0 0 96 72"><rect x="6" y="8" width="84" height="56" rx="6"/><path d="M6 52 34 28l18 16 10-9 22 17"/><circle cx="68" cy="24" r="4"/><path d="M48 40v14M41 47h14"/></svg>
+              </div>
+              <h2 id="empty-title">建立你的画布</h2>
+              <p id="empty-description">导入图片、视频、网页或 scene.pkg 场景包，也可以把文件直接拖进窗口。</p>
+              <div class="empty-actions">
+                <button class="btn btn-primary" id="empty-import-button" type="button">导入壁纸</button>
+                <button class="btn btn-ghost" id="empty-folder-button" type="button">导入文件夹</button>
+                <button class="btn btn-ghost" id="empty-clear-button" type="button" hidden>清除搜索与筛选</button>
+              </div>
             </div>
           </section>
 
-          <section id="settings-view" class="view settings-view" aria-labelledby="settings-heading" hidden>
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">PREFERENCES</p>
-                <h2 id="settings-heading">设置</h2>
-              </div>
-            </div>
-
-            <form id="settings-form" class="settings-form">
-              <fieldset class="setting-group">
-                <legend>暂停策略</legend>
-                <p class="group-description">在合适的场景停止渲染，降低后台资源占用。</p>
-
-                <label class="setting-row" for="pause-fullscreen">
-                  <span>
-                    <span class="setting-name">全屏应用</span>
-                    <span class="setting-description">检测到全屏窗口时暂停</span>
-                  </span>
-                  <span class="switch">
-                    <input id="pause-fullscreen" name="pause_on_fullscreen" type="checkbox" />
-                    <span class="switch-track" aria-hidden="true"></span>
-                  </span>
-                </label>
-
-                <label class="setting-row" for="pause-lockscreen">
-                  <span>
-                    <span class="setting-name">锁屏</span>
-                    <span class="setting-description">系统锁定时暂停</span>
-                  </span>
-                  <span class="switch">
-                    <input id="pause-lockscreen" name="pause_on_lock_screen" type="checkbox" />
-                    <span class="switch-track" aria-hidden="true"></span>
-                  </span>
-                </label>
-
-                <label class="setting-row" for="pause-battery">
-                  <span>
-                    <span class="setting-name">电池供电</span>
-                    <span class="setting-description">使用电池时暂停动态壁纸</span>
-                  </span>
-                  <span class="switch">
-                    <input id="pause-battery" name="pause_on_battery" type="checkbox" />
-                    <span class="switch-track" aria-hidden="true"></span>
-                  </span>
-                </label>
-              </fieldset>
-
-              <fieldset class="setting-group">
-                <legend>播放</legend>
-                <div class="setting-row range-row">
-                  <label for="fps-limit">
+          <!-- ============ 设置 ============ -->
+          <section id="settings-view" class="view" aria-label="设置" hidden>
+            <div class="settings-layout">
+              <section class="setting-card">
+                <header>
+                  <h2>播放</h2>
+                  <p>帧率与声音，直接影响渲染开销。</p>
+                </header>
+                <div class="setting-row">
+                  <span class="setting-label">
                     <span class="setting-name">帧率上限</span>
-                    <span class="setting-description">限制动态壁纸的最高帧率</span>
-                  </label>
-                  <output class="fps-output" id="fps-output" for="fps-limit">30 FPS</output>
-                </div>
-                <div class="range-control">
-                  <input id="fps-limit" name="fps_limit" type="range" min="0" max="3" step="1" value="2" />
-                  <div class="range-labels" aria-hidden="true">
-                    <span>15</span><span>24</span><span>30</span><span>60</span>
+                    <span class="setting-description">动态壁纸的最高渲染帧率，越低越省电</span>
+                  </span>
+                  <div class="segmented" id="fps-segmented" role="group" aria-label="帧率上限">
+                    <button type="button" data-fps="15">15</button>
+                    <button type="button" data-fps="24">24</button>
+                    <button type="button" data-fps="30">30</button>
+                    <button type="button" data-fps="60">60</button>
                   </div>
                 </div>
-
                 <label class="setting-row" for="muted">
-                  <span>
+                  <span class="setting-label">
                     <span class="setting-name">静音</span>
-                    <span class="setting-description">关闭壁纸音频输出</span>
+                    <span class="setting-description">关闭壁纸的音频输出</span>
                   </span>
                   <span class="switch">
-                    <input id="muted" name="muted" type="checkbox" />
+                    <input id="muted" type="checkbox" />
                     <span class="switch-track" aria-hidden="true"></span>
                   </span>
                 </label>
-              </fieldset>
+                <div class="setting-row">
+                  <label class="setting-label" for="volume">
+                    <span class="setting-name">音量</span>
+                    <span class="setting-description">壁纸音频的输出音量</span>
+                  </label>
+                  <span class="slider-wrap">
+                    <input id="volume" type="range" min="0" max="100" step="1" value="50" />
+                    <output id="volume-output" for="volume">50%</output>
+                  </span>
+                </div>
+              </section>
 
-              <fieldset class="setting-group">
-                <legend>系统</legend>
-                <label class="setting-row" for="auto-start">
-                  <span>
-                    <span class="setting-name">开机自启</span>
-                    <span class="setting-description">登录 Windows 后启动 Canvas</span>
+              <section class="setting-card">
+                <header>
+                  <h2>暂停策略</h2>
+                  <p>在这些场景自动停止渲染，把资源让给正在用的应用。</p>
+                </header>
+                <label class="setting-row" for="pause-fullscreen">
+                  <span class="setting-label">
+                    <span class="setting-name">全屏应用</span>
+                    <span class="setting-description">检测到全屏窗口（游戏 / 视频）时暂停</span>
                   </span>
                   <span class="switch">
-                    <input id="auto-start" name="auto_start" type="checkbox" />
+                    <input id="pause-fullscreen" type="checkbox" />
                     <span class="switch-track" aria-hidden="true"></span>
                   </span>
                 </label>
-              </fieldset>
-            </form>
+                <label class="setting-row" for="pause-lock">
+                  <span class="setting-label">
+                    <span class="setting-name">锁屏</span>
+                    <span class="setting-description">系统锁定或息屏时暂停</span>
+                  </span>
+                  <span class="switch">
+                    <input id="pause-lock" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+                <label class="setting-row" for="pause-battery">
+                  <span class="setting-label">
+                    <span class="setting-name">电池供电</span>
+                    <span class="setting-description">未接电源时暂停动态壁纸</span>
+                  </span>
+                  <span class="switch">
+                    <input id="pause-battery" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+              </section>
+
+              <section class="setting-card">
+                <header>
+                  <h2>轮换播放</h2>
+                  <p>在壁纸详情里把壁纸加入播放列表，这里设定轮换节奏。</p>
+                </header>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="setting-name">轮换间隔</span>
+                    <span class="setting-description" id="rotation-summary">播放列表为空</span>
+                  </span>
+                  <div class="segmented" id="interval-segmented" role="group" aria-label="轮换间隔">
+                    <button type="button" data-interval="30">30 秒</button>
+                    <button type="button" data-interval="60">1 分钟</button>
+                    <button type="button" data-interval="300">5 分钟</button>
+                    <button type="button" data-interval="900">15 分钟</button>
+                    <button type="button" data-interval="3600">1 小时</button>
+                  </div>
+                </div>
+                <div class="setting-actions">
+                  <button class="btn btn-ghost btn-small" id="rotation-clear-button" type="button">清空播放列表</button>
+                  <button class="btn btn-primary btn-small" id="rotation-apply-button" type="button">应用轮换</button>
+                </div>
+              </section>
+
+              <section class="setting-card">
+                <header>
+                  <h2>任务栏美化</h2>
+                  <p>让任务栏与壁纸融为一体。调整后点「应用」生效。</p>
+                </header>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="setting-name">模式</span>
+                    <span class="setting-description">关闭后恢复系统默认任务栏</span>
+                  </span>
+                  <div class="segmented" id="taskbar-segmented" role="group" aria-label="任务栏美化模式">
+                    <button type="button" data-taskbar-mode="system">关闭</button>
+                    <button type="button" data-taskbar-mode="clear">全透明</button>
+                    <button type="button" data-taskbar-mode="blur">毛玻璃</button>
+                    <button type="button" data-taskbar-mode="acrylic">亚克力</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <label class="setting-label" for="taskbar-opacity">
+                    <span class="setting-name">不透明度</span>
+                    <span class="setting-description">任务栏背景的不透明程度</span>
+                  </label>
+                  <span class="slider-wrap">
+                    <input id="taskbar-opacity" type="range" min="0" max="100" step="1" value="40" />
+                    <output id="taskbar-opacity-output" for="taskbar-opacity">40%</output>
+                  </span>
+                </div>
+                <div class="setting-actions">
+                  <span class="setting-note" id="taskbar-note"></span>
+                  <button class="btn btn-primary btn-small" id="taskbar-apply-button" type="button">应用任务栏主题</button>
+                </div>
+              </section>
+
+              <section class="setting-card">
+                <header>
+                  <h2>系统</h2>
+                  <p>启动行为与版本。</p>
+                </header>
+                <label class="setting-row" for="autostart">
+                  <span class="setting-label">
+                    <span class="setting-name">开机自启</span>
+                    <span class="setting-description">登录 Windows 后自动启动 Canvas</span>
+                  </span>
+                  <span class="switch">
+                    <input id="autostart" type="checkbox" />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+                <div class="setting-row">
+                  <span class="setting-label">
+                    <span class="setting-name">版本</span>
+                    <span class="setting-description" id="update-result">Canvas v0.1.0</span>
+                  </span>
+                  <button class="btn btn-ghost btn-small" id="check-update-button" type="button">检查更新</button>
+                </div>
+              </section>
+            </div>
           </section>
         </main>
 
         <footer class="statusbar">
-          <div class="drop-hint" id="drop-hint">
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M8 2v8M5 7l3 3 3-3M3 12.5h10"></path>
-            </svg>
-            <span>拖放文件以导入</span>
-          </div>
+          <span class="drop-hint">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10M8 10.5 12 14l4-3.5M5 19h14"/></svg>
+            拖放文件到窗口即可导入
+          </span>
           <span class="footer-message" id="footer-message" role="status">就绪</span>
-          <span class="runtime-label">HOST / LOCAL</span>
         </footer>
       </div>
     </div>
+
+    <!-- 详情抽屉 -->
+    <div class="scrim" id="detail-scrim" hidden></div>
+    <aside class="detail-drawer" id="detail-drawer" aria-label="壁纸详情" hidden>
+      <button class="icon-button detail-close" id="detail-close-button" type="button" aria-label="关闭详情">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+      <div class="detail-preview" id="detail-preview"></div>
+      <div class="detail-body">
+        <div class="detail-heading">
+          <h2 id="detail-title"></h2>
+          <span class="kind-chip" id="detail-kind"></span>
+        </div>
+        <dl class="detail-meta" id="detail-meta"></dl>
+        <div class="detail-actions">
+          <button class="btn btn-primary btn-block" id="detail-apply-button" type="button">设为壁纸</button>
+          <div class="detail-actions-row">
+            <button class="btn btn-ghost" id="detail-playlist-button" type="button">加入播放列表</button>
+            <button class="btn btn-danger-ghost" id="detail-delete-button" type="button">删除</button>
+          </div>
+          <p class="detail-hint" id="detail-hint"></p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 拖放覆盖层 -->
+    <div class="drop-overlay" id="drop-overlay" hidden aria-hidden="true">
+      <div class="drop-frame">
+        <svg viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/></svg>
+        <strong>松开以导入</strong>
+        <span>图片 · 视频 · 网页 · scene.pkg · 文件夹</span>
+      </div>
+    </div>
+
+    <!-- 导入进度 -->
+    <div class="import-progress" id="import-progress" hidden role="status">
+      <div class="import-progress-head">
+        <span id="import-progress-text">正在导入…</span>
+        <span id="import-progress-count"></span>
+      </div>
+      <div class="progress-track"><span class="progress-bar" id="import-progress-bar"></span></div>
+    </div>
+
+    <!-- 导入结果（有失败时列出真实原因） -->
+    <section class="import-report" id="import-report" hidden aria-label="导入结果">
+      <header>
+        <strong id="import-report-title">导入结果</strong>
+        <button class="icon-button" id="import-report-close" type="button" aria-label="关闭导入结果">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <ul id="import-report-list"></ul>
+    </section>
+
+    <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
     <script type="module" src="./main.js"></script>
   </body>
 </html>

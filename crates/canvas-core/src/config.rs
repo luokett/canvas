@@ -15,6 +15,22 @@ fn default_volume() -> f64 {
     0.0
 }
 
+fn default_playlist_interval_secs() -> u64 {
+    1800
+}
+
+fn default_taskbar_mode() -> String {
+    "system".to_owned()
+}
+
+fn default_taskbar_opacity() -> f64 {
+    1.0
+}
+
+fn default_multi_monitor_mode() -> String {
+    "mirror".to_owned()
+}
+
 /// 应用配置。所有字段带 serde default，旧版本配置 JSON 可平滑升级。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -36,6 +52,27 @@ pub struct Config {
     pub autostart: bool,
     #[serde(default)]
     pub library_path: Option<PathBuf>,
+    /// 播放列表（轮换）包含的壁纸 id，顺序即轮换顺序。
+    #[serde(default)]
+    pub playlist_ids: Vec<String>,
+    /// 是否启用播放列表轮换。
+    #[serde(default)]
+    pub playlist_enabled: bool,
+    /// 轮换间隔（秒），默认 30 分钟。
+    #[serde(default = "default_playlist_interval_secs")]
+    pub playlist_interval_secs: u64,
+    /// 任务栏主题模式：`system`（系统默认）/ `clear`（全透明）/
+    /// `blur`（玻璃）/ `acrylic`（亚克力），与原 C++ 版 ShellTaskbarMode 对应。
+    /// 用 String 而非枚举：前端/host 新增模式时旧配置不至于反序列化失败。
+    #[serde(default = "default_taskbar_mode")]
+    pub taskbar_mode: String,
+    /// 任务栏不透明度 0.0..=1.0。
+    #[serde(default = "default_taskbar_opacity")]
+    pub taskbar_opacity: f64,
+    /// 多显示器模式：`mirror`（每屏相同）/ `span`（跨屏拼接）/
+    /// `per_monitor`（每屏独立）。同上，用 String 保前向兼容。
+    #[serde(default = "default_multi_monitor_mode")]
+    pub multi_monitor_mode: String,
 }
 
 impl Default for Config {
@@ -50,6 +87,12 @@ impl Default for Config {
             volume: default_volume(),
             autostart: false,
             library_path: None,
+            playlist_ids: Vec::new(),
+            playlist_enabled: false,
+            playlist_interval_secs: default_playlist_interval_secs(),
+            taskbar_mode: default_taskbar_mode(),
+            taskbar_opacity: default_taskbar_opacity(),
+            multi_monitor_mode: default_multi_monitor_mode(),
         }
     }
 }
@@ -133,6 +176,12 @@ mod tests {
         assert_eq!(cfg.volume, 0.0);
         assert!(!cfg.autostart);
         assert!(cfg.library_path.is_none());
+        assert!(cfg.playlist_ids.is_empty());
+        assert!(!cfg.playlist_enabled);
+        assert_eq!(cfg.playlist_interval_secs, 1800);
+        assert_eq!(cfg.taskbar_mode, "system");
+        assert_eq!(cfg.taskbar_opacity, 1.0);
+        assert_eq!(cfg.multi_monitor_mode, "mirror");
     }
 
     #[test]
@@ -152,6 +201,12 @@ mod tests {
         cfg.muted = false;
         cfg.autostart = true;
         cfg.library_path = Some(dir.path().join("library.json"));
+        cfg.playlist_ids = vec!["a".into(), "b".into()];
+        cfg.playlist_enabled = true;
+        cfg.playlist_interval_secs = 600;
+        cfg.taskbar_mode = "acrylic".into();
+        cfg.taskbar_opacity = 0.85;
+        cfg.multi_monitor_mode = "span".into();
         cfg.save(&path).expect("save");
 
         let reloaded = Config::load(&path).expect("reload");
@@ -169,5 +224,28 @@ mod tests {
         assert!(cfg.pause_on_fullscreen);
         assert!(cfg.muted);
         assert!(cfg.current_wallpaper_id.is_none());
+        // 新增字段在旧配置里缺失时走默认值，不报错
+        assert!(cfg.playlist_ids.is_empty());
+        assert_eq!(cfg.playlist_interval_secs, 1800);
+        assert_eq!(cfg.taskbar_mode, "system");
+        assert_eq!(cfg.multi_monitor_mode, "mirror");
+    }
+
+    #[test]
+    fn old_full_config_still_loads() {
+        // 扩展字段加入之前的完整旧配置，原样应能加载
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{"current_wallpaper_id":"x","pause_on_fullscreen":true,
+                "pause_on_battery":false,"pause_on_lock":true,"fps_cap":60,
+                "muted":false,"volume":0.5,"autostart":true,"library_path":null}"#,
+        )
+        .expect("write old config");
+        let cfg = Config::load(&path).expect("load old config");
+        assert_eq!(cfg.fps_cap, 60);
+        assert!(cfg.autostart);
+        assert_eq!(cfg.taskbar_opacity, 1.0);
     }
 }

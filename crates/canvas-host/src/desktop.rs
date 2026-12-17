@@ -1,13 +1,152 @@
-#[derive(Default)]
+//! 桌面挂载：找 WorkerW、在其下建壁纸窗口（每屏一个或跨屏一个）。
+//!
+//! 多显示器：枚举全部显示器矩形，PerMonitor 模式每屏一个挂载窗口
+//! （各自独立渲染同一壁纸，主屏出声），Span 模式一个窗口铺满虚拟桌面
+//! （只解码/渲染一份，开销最低）。显示器插拔/分辨率变化由 monitor 的
+//! WM_DISPLAYCHANGE 事件触发 sync_geometry 重挂，不轮询。
+
+/// 虚拟桌面坐标系下的矩形（left/top 可为负，副屏在主屏左侧时）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub fn width(&self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+    pub fn height(&self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+    pub fn union(self, other: Rect) -> Rect {
+        Rect {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub rect: Rect,
+    pub primary: bool,
+}
+
+/// 多屏挂载模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayMode {
+    /// 每台显示器一个挂载窗口（默认）。
+    #[default]
+    PerMonitor,
+    /// 一个窗口跨全部显示器（单份解码，开销最低）。
+    Span,
+}
+
+impl DisplayMode {
+    pub fn from_env() -> Self {
+        match std::env::var("CANVAS_DISPLAY_MODE")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "span" | "spanned" | "across" => Self::Span,
+            _ => Self::PerMonitor,
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::PerMonitor => Self::Span,
+            Self::Span => Self::PerMonitor,
+        }
+    }
+}
+
+/// 一个挂载窗口及其覆盖的屏幕区域。
+#[derive(Debug, Clone, Copy)]
+pub struct Surface {
+    pub window: isize,
+    pub rect: Rect,
+    pub primary: bool,
+}
+
+/// 按模式把显示器清单折算成要建的表面矩形（纯逻辑，可测）。
+pub fn surface_rects(monitors: &[MonitorInfo], mode: DisplayMode) -> Vec<(Rect, bool)> {
+    if monitors.is_empty() {
+        return Vec::new();
+    }
+    match mode {
+        DisplayMode::PerMonitor => monitors.iter().map(|m| (m.rect, m.primary)).collect(),
+        DisplayMode::Span => {
+            let union = monitors
+                .iter()
+                .skip(1)
+                .fold(monitors[0].rect, |acc, m| acc.union(m.rect));
+            vec![(union, true)]
+        }
+    }
+}
+
 pub struct DesktopHost {
     worker: Option<isize>,
-    window: Option<isize>,
+    surfaces: Vec<Surface>,
+    monitors: Vec<MonitorInfo>,
+    mode: DisplayMode,
     #[cfg(windows)]
     saved_wallpaper: Option<String>,
     #[cfg(windows)]
     saved_style: Option<String>,
     #[cfg(windows)]
     saved_tile: Option<String>,
+}
+
+impl Default for DesktopHost {
+    fn default() -> Self {
+        Self {
+            worker: None,
+            surfaces: Vec::new(),
+            monitors: Vec::new(),
+            mode: DisplayMode::from_env(),
+            #[cfg(windows)]
+            saved_wallpaper: None,
+            #[cfg(windows)]
+            saved_style: None,
+            #[cfg(windows)]
+            saved_tile: None,
+        }
+    }
+}
+
+impl DesktopHost {
+    pub fn mode(&self) -> DisplayMode {
+        self.mode
+    }
+
+    pub fn surfaces(&self) -> &[Surface] {
+        &self.surfaces
+    }
+
+    pub fn monitors(&self) -> &[MonitorInfo] {
+        &self.monitors
+    }
+
+    pub fn worker_handle(&self) -> Option<isize> {
+        self.worker
+    }
+
+    /// 主表面窗口（兼容旧单窗口路径/状态汇报）。
+    pub fn window_handle(&self) -> Option<isize> {
+        self.surfaces
+            .iter()
+            .find(|s| s.primary)
+            .or_else(|| self.surfaces.first())
+            .map(|s| s.window)
+    }
 }
 
 /// 返回 cover 与 target 交集占 target 的比例；矩形为 left/top/right/bottom。
@@ -27,19 +166,23 @@ pub fn coverage_ratio(cover: (i32, i32, i32, i32), target: (i32, i32, i32, i32))
 
 #[cfg(windows)]
 mod imp {
-    use super::{coverage_ratio, DesktopHost};
+    use super::{coverage_ratio, surface_rects, DesktopHost, DisplayMode, MonitorInfo, Rect};
     use std::ffi::c_void;
     use std::io;
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{BOOL, COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-    use windows::Win32::Graphics::Gdi::HBRUSH;
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HBRUSH, HDC, HMONITOR, MONITORINFOEXW,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         KEY_READ, KEY_WRITE, REG_SZ, REG_VALUE_TYPE,
     };
     use windows::Win32::UI::WindowsAndMessaging::*;
+
+    const MONITORINFOF_PRIMARY: u32 = 1;
 
     fn io_error(message: &str) -> io::Error {
         io::Error::new(io::ErrorKind::Other, message.to_string())
@@ -49,13 +192,8 @@ mod imp {
         HWND(value as *mut c_void)
     }
 
-    fn raw_hwnd(value: HWND) -> isize {
-        value.0 as isize
-    }
-
     fn class_name(window: HWND) -> String {
         let mut buffer = [0u16; 256];
-        // buffer 在整个调用期间有效，Win32 返回的是实际复制长度。
         let length = unsafe { GetClassNameW(window, &mut buffer) };
         if length <= 0 {
             String::new()
@@ -64,8 +202,15 @@ mod imp {
         }
     }
 
-    fn rect_tuple(rect: RECT) -> (i32, i32, i32, i32) {
-        (rect.left, rect.top, rect.right, rect.bottom)
+    fn window_rect(window: HWND) -> Option<Rect> {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(window, &mut rect) }.ok()?;
+        Some(Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        })
     }
 
     struct WorkerSearch {
@@ -78,17 +223,14 @@ mod imp {
         if class_name(window) != "WorkerW" || !IsWindowVisible(window).as_bool() {
             return true.into();
         }
-        let mut rect = RECT::default();
-        if GetWindowRect(window, &mut rect).is_err() {
+        let Some(rect) = window_rect(window) else {
+            return true.into();
+        };
+        if rect.width() < 320 || rect.height() < 200 {
             return true.into();
         }
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
-        if width < 320 || height < 200 {
-            return true.into();
-        }
-        let area = width as i64 * height as i64;
-        // 多显示器及系统重启后可能有多个 WorkerW，取第一个会挂到错误桌面。
+        let area = rect.width() as i64 * rect.height() as i64;
+        // 多显示器及系统重启后可能有多个 WorkerW，取面积最大的桌面层。
         if area > search.best_area {
             search.best_area = area;
             search.best = Some(window);
@@ -123,18 +265,73 @@ mod imp {
             if let Some(worker) = search.best {
                 return Ok(worker);
             }
-
-            // 某些 Explorer 版本不分离 WorkerW，而是保留为 Progman 的兄弟/子窗口。
             if let Ok(worker) = FindWindowExW(progman, None, w!("WorkerW"), None) {
                 return Ok(worker);
             }
-
-            // DefView 回退只能置于图标列表之后或底部，绝不能使用 HWND_TOP 覆盖图标。
+            // DefView 回退只能置于图标列表之后或底部，绝不能覆盖图标。
             if let Ok(def_view) = FindWindowExW(progman, None, w!("SHELLDLL_DefView"), None) {
                 return Ok(def_view);
             }
             Ok(progman)
         }
+    }
+
+    unsafe extern "system" fn enum_monitor(
+        monitor: HMONITOR,
+        _dc: HDC,
+        _rect: *mut RECT,
+        parameter: LPARAM,
+    ) -> BOOL {
+        let monitors = &mut *(parameter.0 as *mut Vec<MonitorInfo>);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(monitor, &mut info.monitorInfo).as_bool() {
+            let rc = info.monitorInfo.rcMonitor;
+            monitors.push(MonitorInfo {
+                rect: Rect {
+                    left: rc.left,
+                    top: rc.top,
+                    right: rc.right,
+                    bottom: rc.bottom,
+                },
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+        }
+        true.into()
+    }
+
+    pub fn enumerate_monitors() -> Vec<MonitorInfo> {
+        let mut monitors = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                None,
+                None,
+                Some(enum_monitor),
+                LPARAM((&mut monitors as *mut Vec<MonitorInfo>) as isize),
+            );
+        }
+        if monitors.is_empty() {
+            // 枚举失败时退化为虚拟桌面单屏，保证至少有一块表面。
+            unsafe {
+                let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                let width = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+                let height = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+                monitors.push(MonitorInfo {
+                    rect: Rect {
+                        left,
+                        top,
+                        right: left + width,
+                        bottom: top + height,
+                    },
+                    primary: true,
+                });
+            }
+        }
+        if !monitors.iter().any(|m| m.primary) {
+            monitors[0].primary = true;
+        }
+        monitors
     }
 
     unsafe extern "system" fn wallpaper_proc(
@@ -153,92 +350,55 @@ mod imp {
                 return Ok(());
             }
             let host = find_wallpaper_host()?;
-            self.worker = Some(raw_hwnd(host));
-            self.create_wallpaper_window()?;
-            self.sync_geometry().ok();
+            self.worker = Some(host.0 as isize);
+            self.monitors = enumerate_monitors();
+            self.rebuild_surfaces()
+        }
+
+        fn rebuild_surfaces(&mut self) -> io::Result<()> {
+            self.destroy_surfaces();
+            let host = hwnd(self.worker.ok_or_else(|| io_error("没有桌面宿主"))?);
+            let host_rect = window_rect(host).unwrap_or_default();
+            for (rect, primary) in surface_rects(&self.monitors, self.mode) {
+                let window = create_surface_window(host, host_rect, rect)?;
+                self.surfaces.push(super::Surface {
+                    window: window.0 as isize,
+                    rect,
+                    primary,
+                });
+            }
             Ok(())
         }
 
-        fn create_wallpaper_window(&mut self) -> io::Result<()> {
-            unsafe {
-                let host = hwnd(self.worker.ok_or_else(|| io_error("没有桌面宿主"))?);
-                let module =
-                    GetModuleHandleW(None).map_err(|_| io_error("GetModuleHandleW 失败"))?;
-                let instance = module.into();
-                let class = WNDCLASSEXW {
-                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    style: CS_HREDRAW | CS_VREDRAW,
-                    lpfnWndProc: Some(wallpaper_proc),
-                    hInstance: instance,
-                    hbrBackground: HBRUSH(std::ptr::null_mut()),
-                    lpszClassName: w!("CanvasWallpaperWnd"),
-                    ..Default::default()
-                };
-                // 类已注册时返回 0 是正常情况，后续 CreateWindowExW 会给出真正错误。
-                let _ = RegisterClassExW(&class);
-
-                let mut rect = RECT {
-                    right: 640,
-                    bottom: 480,
-                    ..Default::default()
-                };
-                let _ = GetClientRect(host, &mut rect);
-                let window = CreateWindowExW(
-                    WINDOW_EX_STYLE::default(),
-                    w!("CanvasWallpaperWnd"),
-                    w!("Canvas"),
-                    WS_POPUP | WS_VISIBLE,
-                    0,
-                    0,
-                    (rect.right - rect.left).max(1),
-                    (rect.bottom - rect.top).max(1),
-                    None,
-                    None,
-                    instance,
-                    None,
-                )
-                .map_err(|_| io_error("创建壁纸窗口失败"))?;
-
-                // SetParent 成功后 window 的生命周期由本结构显式管理，不使用窗口所有权智能指针。
-                SetParent(window, host).map_err(|_| io_error("SetParent 失败"))?;
-                let insert_after = if class_name(host) == "SHELLDLL_DefView" {
-                    FindWindowExW(host, None, w!("SysListView32"), None).unwrap_or(HWND_BOTTOM)
-                } else {
-                    HWND_BOTTOM
-                };
-                SetWindowPos(
-                    window,
-                    insert_after,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )
-                .map_err(|_| io_error("SetWindowPos 失败"))?;
-                self.window = Some(raw_hwnd(window));
-                Ok(())
+        fn destroy_surfaces(&mut self) {
+            for surface in self.surfaces.drain(..) {
+                unsafe {
+                    let window = hwnd(surface.window);
+                    if IsWindow(window).as_bool() {
+                        let _ = DestroyWindow(window);
+                    }
+                }
             }
         }
 
         pub fn detach(&mut self) -> io::Result<()> {
-            if let Some(raw) = self.window.take() {
-                let window = hwnd(raw);
-                unsafe {
-                    if IsWindow(window).as_bool() {
-                        DestroyWindow(window).map_err(|_| io_error("DestroyWindow 失败"))?;
-                    }
-                }
-            }
+            self.destroy_surfaces();
+            self.worker = None;
             Ok(())
         }
 
         pub fn is_attached(&self) -> bool {
-            match (self.worker, self.window) {
-                (Some(worker), Some(window)) => unsafe {
-                    IsWindow(hwnd(worker)).as_bool() && IsWindow(hwnd(window)).as_bool()
-                },
-                _ => false,
+            match self.worker {
+                Some(worker) => {
+                    let worker_alive = unsafe { IsWindow(hwnd(worker)).as_bool() };
+                    worker_alive
+                        && !self.surfaces.is_empty()
+                        && self
+                            .surfaces
+                            .iter()
+                            .all(|s| unsafe { IsWindow(hwnd(s.window)).as_bool() })
+                }
+                None => false,
             }
         }
 
@@ -246,29 +406,59 @@ mod imp {
             !self.is_attached()
         }
 
-        pub fn window_handle(&self) -> Option<isize> {
-            self.window
-                .filter(|raw| unsafe { IsWindow(hwnd(*raw)).as_bool() })
+        /// 切换每屏/跨屏模式；返回表面是否重建（调用方需重新绑定渲染）。
+        pub fn set_mode(&mut self, mode: DisplayMode) -> io::Result<bool> {
+            if self.mode == mode {
+                return Ok(false);
+            }
+            self.mode = mode;
+            if self.worker.is_some() {
+                self.rebuild_surfaces()?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
         }
 
-        pub fn sync_geometry(&self) -> io::Result<()> {
-            let worker = self.worker.ok_or_else(|| io_error("没有桌面宿主"))?;
-            let window = self.window.ok_or_else(|| io_error("没有壁纸窗口"))?;
-            unsafe {
-                let mut rect = RECT::default();
-                GetClientRect(hwnd(worker), &mut rect)
-                    .map_err(|_| io_error("GetClientRect 失败"))?;
-                MoveWindow(
-                    hwnd(window),
-                    0,
-                    0,
-                    (rect.right - rect.left).max(1),
-                    (rect.bottom - rect.top).max(1),
-                    true,
-                )
-                .map_err(|_| io_error("MoveWindow 失败"))?;
+        /// 显示器变化后同步：重新枚举，清单或 WorkerW 变了就重挂。
+        /// 返回表面是否重建。
+        pub fn sync_geometry(&mut self) -> io::Result<bool> {
+            let host = find_wallpaper_host()?;
+            let monitors = enumerate_monitors();
+            let worker_changed = self.worker != Some(host.0 as isize);
+            if worker_changed || monitors != self.monitors || self.surfaces.is_empty() {
+                self.worker = Some(host.0 as isize);
+                self.monitors = monitors;
+                self.rebuild_surfaces()?;
+                return Ok(true);
             }
-            Ok(())
+            // 清单未变：只把现有窗口位置校准一遍（WorkerW 可能被移动）。
+            let host_rect = window_rect(host).unwrap_or_default();
+            for surface in &self.surfaces {
+                unsafe {
+                    let _ = MoveWindow(
+                        hwnd(surface.window),
+                        surface.rect.left - host_rect.left,
+                        surface.rect.top - host_rect.top,
+                        surface.rect.width().max(1),
+                        surface.rect.height().max(1),
+                        true,
+                    );
+                }
+            }
+            Ok(false)
+        }
+
+        /// 网页/场景壁纸接管时隐藏 mpv 表面（保留挂载，切回零重挂成本）。
+        pub fn set_surfaces_visible(&self, visible: bool) {
+            for surface in &self.surfaces {
+                unsafe {
+                    let _ = ShowWindow(
+                        hwnd(surface.window),
+                        if visible { SW_SHOW } else { SW_HIDE },
+                    );
+                }
+            }
         }
 
         pub fn remember_system_wallpaper(&mut self) -> io::Result<()> {
@@ -319,12 +509,11 @@ mod imp {
                     Err(_) => return false,
                 },
             };
-            let mut target = RECT::default();
-            if unsafe { GetWindowRect(host, &mut target) }.is_err() {
+            let Some(target) = window_rect(host) else {
                 return false;
-            }
+            };
             let mut search = CoverSearch {
-                target: rect_tuple(target),
+                target: (target.left, target.top, target.right, target.bottom),
                 covered: false,
             };
             unsafe {
@@ -334,6 +523,59 @@ mod imp {
                 );
             }
             search.covered
+        }
+    }
+
+    fn create_surface_window(host: HWND, host_rect: Rect, rect: Rect) -> io::Result<HWND> {
+        unsafe {
+            let module = GetModuleHandleW(None).map_err(|_| io_error("GetModuleHandleW 失败"))?;
+            let instance = module.into();
+            let class = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wallpaper_proc),
+                hInstance: instance,
+                hbrBackground: HBRUSH(std::ptr::null_mut()),
+                lpszClassName: w!("CanvasWallpaperWnd"),
+                ..Default::default()
+            };
+            // 类已注册时返回 0 是正常情况，后续 CreateWindowExW 会给出真正错误。
+            let _ = RegisterClassExW(&class);
+
+            // 子窗口坐标相对 WorkerW 客户区原点（虚拟桌面原点可能为负）。
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("CanvasWallpaperWnd"),
+                w!("Canvas"),
+                WS_POPUP | WS_VISIBLE,
+                rect.left - host_rect.left,
+                rect.top - host_rect.top,
+                rect.width().max(1),
+                rect.height().max(1),
+                None,
+                None,
+                instance,
+                None,
+            )
+            .map_err(|_| io_error("创建壁纸窗口失败"))?;
+
+            SetParent(window, host).map_err(|_| io_error("SetParent 失败"))?;
+            let insert_after = if class_name(host) == "SHELLDLL_DefView" {
+                FindWindowExW(host, None, w!("SysListView32"), None).unwrap_or(HWND_BOTTOM)
+            } else {
+                HWND_BOTTOM
+            };
+            SetWindowPos(
+                window,
+                insert_after,
+                rect.left - host_rect.left,
+                rect.top - host_rect.top,
+                rect.width().max(1),
+                rect.height().max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .map_err(|_| io_error("SetWindowPos 失败"))?;
+            Ok(window)
         }
     }
 
@@ -374,10 +616,8 @@ mod imp {
 
     fn write_registry_string(name: PCWSTR, value: &str) -> io::Result<()> {
         let wide: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
-        let bytes = unsafe {
-            // Vec 在 RegSetValueExW 同步返回前保持存活；注册表函数会复制数据。
-            std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
         unsafe {
             let mut key = HKEY::default();
             RegOpenKeyExW(
@@ -411,7 +651,8 @@ mod imp {
             | "SHELLDLL_DefView"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
-            | "CanvasWallpaperWnd" => return true.into(),
+            | "CanvasWallpaperWnd"
+            | "CanvasWebWallpaperWnd" => return true.into(),
             _ => {}
         }
 
@@ -438,11 +679,13 @@ mod imp {
             }
         }
 
-        let mut rect = RECT::default();
-        if GetWindowRect(window, &mut rect).is_err() {
+        let Some(rect) = window_rect(window) else {
             return true.into();
-        }
-        let ratio = coverage_ratio(rect_tuple(rect), search.target);
+        };
+        let ratio = coverage_ratio(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            search.target,
+        );
         if ratio >= 0.90 || (IsZoomed(window).as_bool() && ratio > 0.0) {
             search.covered = true;
             return false.into();
@@ -450,9 +693,6 @@ mod imp {
         true.into()
     }
 }
-
-#[cfg(windows)]
-pub use imp::*;
 
 #[cfg(not(windows))]
 impl DesktopHost {
@@ -468,6 +708,8 @@ impl DesktopHost {
     }
 
     pub fn detach(&mut self) -> std::io::Result<()> {
+        self.surfaces.clear();
+        self.worker = None;
         Ok(())
     }
 
@@ -479,13 +721,17 @@ impl DesktopHost {
         true
     }
 
-    pub fn window_handle(&self) -> Option<isize> {
-        None
+    pub fn set_mode(&mut self, mode: DisplayMode) -> std::io::Result<bool> {
+        let changed = self.mode != mode;
+        self.mode = mode;
+        Ok(changed)
     }
 
-    pub fn sync_geometry(&self) -> std::io::Result<()> {
+    pub fn sync_geometry(&mut self) -> std::io::Result<bool> {
         Err(Self::unsupported())
     }
+
+    pub fn set_surfaces_visible(&self, _visible: bool) {}
 
     pub fn remember_system_wallpaper(&mut self) -> std::io::Result<()> {
         Ok(())
@@ -502,7 +748,19 @@ impl DesktopHost {
 
 #[cfg(test)]
 mod tests {
-    use super::coverage_ratio;
+    use super::*;
+
+    fn monitor(left: i32, primary: bool) -> MonitorInfo {
+        MonitorInfo {
+            rect: Rect {
+                left,
+                top: 0,
+                right: left + 1920,
+                bottom: 1080,
+            },
+            primary,
+        }
+    }
 
     #[test]
     fn coverage_is_clamped_and_handles_empty_rectangles() {
@@ -510,5 +768,28 @@ mod tests {
         assert_eq!(coverage_ratio((0, 0, 50, 100), (0, 0, 100, 100)), 0.5);
         assert_eq!(coverage_ratio((200, 200, 300, 300), (0, 0, 100, 100)), 0.0);
         assert_eq!(coverage_ratio((0, 0, 10, 10), (0, 0, 0, 0)), 0.0);
+    }
+
+    #[test]
+    fn surface_rects_per_monitor_and_span() {
+        // 副屏在主屏左侧（负坐标）。
+        let monitors = vec![monitor(0, true), monitor(-1920, false)];
+        let per = surface_rects(&monitors, DisplayMode::PerMonitor);
+        assert_eq!(per.len(), 2);
+        assert_eq!(per[1].0.left, -1920);
+        assert!(!per[1].1);
+
+        let span = surface_rects(&monitors, DisplayMode::Span);
+        assert_eq!(span.len(), 1);
+        assert_eq!(
+            span[0].0,
+            Rect {
+                left: -1920,
+                top: 0,
+                right: 1920,
+                bottom: 1080
+            }
+        );
+        assert!(surface_rects(&[], DisplayMode::Span).is_empty());
     }
 }

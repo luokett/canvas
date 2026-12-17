@@ -15,7 +15,7 @@ use tauri::{Manager, State};
 #[cfg(windows)]
 use canvas_core::ipc::encode_line;
 use canvas_core::ipc::{HostCommand, HostEvent, HostStatus};
-use canvas_core::{importer, Config, Library, WallpaperItem};
+use canvas_core::{importer, update, Config, ImportResult, Library, UpdateInfo, WallpaperItem};
 
 /// host 命名管道名（与 canvas-host 侧约定一致）。
 #[cfg(windows)]
@@ -191,6 +191,104 @@ fn import_wallpaper(state: State<'_, AppState>, path: String) -> Result<Wallpape
     Ok(item)
 }
 
+/// 批量导入：文件/文件夹混合传入，文件夹递归扫描、WE 项目目录整体识别，
+/// 与库中已有及本批内部去重；逐项返回结果，成功项一次落盘。
+#[tauri::command]
+fn import_paths(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<ImportResult>, String> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let mut lib = state.library.lock().map_err(|_| lock_poisoned())?;
+    let results = importer::import_paths(&paths, lib.items());
+    let accepted: Vec<WallpaperItem> = results
+        .iter()
+        .filter(|r| !r.skipped_duplicate)
+        .filter_map(|r| r.item.clone())
+        .collect();
+    lib.add_or_update_many(accepted)
+        .map_err(|e| e.to_string())?;
+    Ok(results)
+}
+
+/// 从壁纸库移除一条（只删库记录，不删磁盘文件）；
+/// 同步清理配置里的当前壁纸与播放列表引用。返回是否真的删掉了。
+#[tauri::command]
+fn remove_wallpaper(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    let removed = {
+        let mut lib = state.library.lock().map_err(|_| lock_poisoned())?;
+        lib.remove(&id).map_err(|e| e.to_string())?
+    };
+    if removed {
+        let mut config = Config::load(&state.config_path).map_err(|e| e.to_string())?;
+        let mut dirty = false;
+        if config.current_wallpaper_id.as_deref() == Some(id.as_str()) {
+            config.current_wallpaper_id = None;
+            dirty = true;
+        }
+        let before = config.playlist_ids.len();
+        config.playlist_ids.retain(|pid| pid != &id);
+        dirty |= config.playlist_ids.len() != before;
+        if dirty {
+            config.save(&state.config_path).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(removed)
+}
+
+/// 检查更新：阻塞式 HTTP 放到阻塞线程池，不卡界面线程。
+#[tauri::command]
+async fn check_update() -> Result<UpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| update::check_update(env!("CARGO_PKG_VERSION")))
+        .await
+        .map_err(|e| format!("更新检查任务失败：{e}"))?
+        .map_err(|e| e.to_string())
+}
+
+/// 设置播放列表轮换：ids 按序解析为库中条目（不存在的 id 跳过），
+/// 落盘配置并转发 host；ids 为空即停用轮换。返回实际生效的 id 列表。
+#[tauri::command]
+fn set_playlist(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    interval_secs: u64,
+) -> Result<Vec<String>, String> {
+    let items: Vec<WallpaperItem> = {
+        let lib = state.library.lock().map_err(|_| lock_poisoned())?;
+        ids.iter().filter_map(|id| lib.get(id).cloned()).collect()
+    };
+    let applied: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+
+    let mut config = Config::load(&state.config_path).map_err(|e| e.to_string())?;
+    config.playlist_ids = applied.clone();
+    config.playlist_interval_secs = interval_secs;
+    config.playlist_enabled = !applied.is_empty();
+    config.save(&state.config_path).map_err(|e| e.to_string())?;
+
+    send_to_host(&HostCommand::SetPlaylist {
+        items,
+        interval_secs,
+    })?;
+    Ok(applied)
+}
+
+/// 应用任务栏主题：mode 取 system/clear/blur/acrylic，opacity 夹到
+/// 0.0..=1.0；落盘配置并转发 host 执行。
+#[tauri::command]
+fn apply_taskbar_theme(
+    state: State<'_, AppState>,
+    mode: String,
+    opacity: f64,
+) -> Result<(), String> {
+    let opacity = opacity.clamp(0.0, 1.0);
+    let mut config = Config::load(&state.config_path).map_err(|e| e.to_string())?;
+    config.taskbar_mode = mode.clone();
+    config.taskbar_opacity = opacity;
+    config.save(&state.config_path).map_err(|e| e.to_string())?;
+    send_to_host(&HostCommand::ApplyTaskbarTheme { mode, opacity })?;
+    Ok(())
+}
+
 /// 设为当前壁纸：查库 → 经命名管道发给 canvas-host。
 #[tauri::command]
 fn set_wallpaper(state: State<'_, AppState>, id: String) -> Result<(), String> {
@@ -237,12 +335,32 @@ fn save_config(state: State<'_, AppState>, config: Config) -> Result<(), String>
         *state.library.lock().map_err(|_| lock_poisoned())? = lib;
         *cur = new_path;
     }
-    // 帧率/静音即时下发 host，不等重启。
+    drop(cur);
+    // 帧率/静音/播放列表/任务栏主题即时下发 host，不等重启。
     let _ = send_to_host(&HostCommand::SetFpsCap {
         fps: config.fps_cap,
     });
     let _ = send_to_host(&HostCommand::SetMuted {
         muted: config.muted,
+    });
+    if let Ok(lib) = state.library.lock() {
+        let items: Vec<WallpaperItem> = if config.playlist_enabled {
+            config
+                .playlist_ids
+                .iter()
+                .filter_map(|id| lib.get(id).cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let _ = send_to_host(&HostCommand::SetPlaylist {
+            items,
+            interval_secs: config.playlist_interval_secs,
+        });
+    }
+    let _ = send_to_host(&HostCommand::ApplyTaskbarTheme {
+        mode: config.taskbar_mode.clone(),
+        opacity: config.taskbar_opacity.clamp(0.0, 1.0),
     });
     Ok(())
 }
@@ -267,6 +385,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_wallpapers,
             import_wallpaper,
+            import_paths,
+            remove_wallpaper,
+            check_update,
+            set_playlist,
+            apply_taskbar_theme,
             set_wallpaper,
             pause_host,
             resume_host,

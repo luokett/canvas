@@ -6,10 +6,13 @@
 
 use canvas_core::config::Config;
 use canvas_core::ipc::{HostCommand, HostEvent, HostStatus, PlaybackState};
+use canvas_core::WallpaperItem;
 
 pub struct HostState {
     pub status: HostStatus,
     pub config: Config,
+    /// 当前壁纸条目（显示器变化/Explorer 重启后按它重挂重播）。
+    pub current_item: Option<WallpaperItem>,
 }
 
 impl HostState {
@@ -22,6 +25,7 @@ impl HostState {
                 paused_reason: None,
             },
             config,
+            current_item: None,
         }
     }
 
@@ -29,6 +33,7 @@ impl HostState {
     pub fn apply_command(&mut self, cmd: &HostCommand) -> Vec<HostEvent> {
         match cmd {
             HostCommand::SetWallpaper { item } => {
+                self.current_item = Some(item.clone());
                 self.status.current_id = Some(item.id.clone());
                 self.status.state = PlaybackState::Playing;
                 self.status.paused_reason = None;
@@ -53,6 +58,7 @@ impl HostState {
             }
             HostCommand::Stop => {
                 self.status.state = PlaybackState::Stopped;
+                self.current_item = None;
                 self.status.current_id = None;
                 self.status.paused_reason = None;
                 vec![self.status_event()]
@@ -64,6 +70,10 @@ impl HostState {
             }
             HostCommand::SetMuted { muted } => {
                 self.config.muted = *muted;
+                vec![self.status_event()]
+            }
+            // 轮换与任务栏主题的运行时处理在 main；状态机只回状态快照。
+            HostCommand::SetPlaylist { .. } | HostCommand::ApplyTaskbarTheme { .. } => {
                 vec![self.status_event()]
             }
             HostCommand::Shutdown => {

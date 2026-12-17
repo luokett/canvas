@@ -24,6 +24,11 @@ impl PauseReason {
 pub enum MonitorEvent {
     Pause(PauseReason),
     Resume(PauseReason),
+    /// 显示器插拔/分辨率变化（WM_DISPLAYCHANGE）：表面需要重挂。
+    DisplayChanged,
+    /// Explorer 重启（TaskbarCreated 广播）：WorkerW 与任务栏都是新窗口，
+    /// 壁纸表面重挂 + 任务栏主题重新注入/施加。
+    TaskbarCreated,
 }
 
 pub struct Monitor;
@@ -55,6 +60,8 @@ mod imp {
     static PAUSE_LOCK: AtomicBool = AtomicBool::new(true);
     static PAUSE_BATTERY: AtomicBool = AtomicBool::new(true);
     static FLAGS: OnceLock<Mutex<ConditionFlags>> = OnceLock::new();
+    /// RegisterWindowMessageW("TaskbarCreated") 的消息号（运行时注册）。
+    static TASKBAR_CREATED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
     #[derive(Default)]
     struct ConditionFlags {
@@ -135,6 +142,11 @@ mod imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        let taskbar_created = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+        if taskbar_created != 0 && message == taskbar_created {
+            send(MonitorEvent::TaskbarCreated);
+            return LRESULT(0);
+        }
         match message {
             WM_WTSSESSION_CHANGE => {
                 if wparam.0 as u32 == WTS_SESSION_LOCK {
@@ -152,6 +164,10 @@ mod imp {
             WM_TIMER => {
                 // 唯一低频检测：仅播放时由 set_playing 创建 1 秒定时器。
                 update_fullscreen();
+                LRESULT(0)
+            }
+            WM_DISPLAYCHANGE => {
+                send(MonitorEvent::DisplayChanged);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -187,12 +203,14 @@ mod imp {
                 WINDOW_EX_STYLE::default(),
                 w!("CanvasMonitorWnd"),
                 w!("CanvasMonitor"),
+                // 隐藏的普通顶层窗口：HWND_MESSAGE 收不到 TaskbarCreated
+                // 这类广播消息，故不用 message-only 窗口。
                 WINDOW_STYLE::default(),
                 0,
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                None,
                 None,
                 instance,
                 None,
@@ -201,6 +219,9 @@ mod imp {
                 Err(_) => return,
             };
             WINDOW.store(window.0 as isize, Ordering::Release);
+            // Explorer 重启广播；消息号运行时注册。
+            let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+            TASKBAR_CREATED_MSG.store(taskbar_created, Ordering::Relaxed);
             let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
             update_battery();
 

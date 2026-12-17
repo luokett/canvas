@@ -98,6 +98,8 @@ pub enum CoreError {
     Unsupported(String),
     #[error("未找到：{0}")]
     NotFound(String),
+    #[error("网络错误：{0}")]
+    Network(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

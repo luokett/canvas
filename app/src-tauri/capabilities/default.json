@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Canvas 控制面板默认权限：仅核心 API + 打开文件对话框（导入壁纸用），其余一律不放开",
+  "description": "Canvas 控制面板默认权限：仅核心 API + 打开文件对话框（导入壁纸用），其余一律不放开。本地缩略图走 asset protocol（tauri.conf.json 的 security.assetProtocol，scope **，壁纸可在任意磁盘位置）；Tauri 2 无对应 ACL 权限项，convertFileSrc 由 core:default 覆盖",
   "windows": ["main"],
   "permissions": [
     "core:default",

@@ -6,13 +6,30 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum HostCommand {
-    SetWallpaper { item: WallpaperItem },
+    SetWallpaper {
+        item: WallpaperItem,
+    },
     Pause,
     Resume,
     Stop,
     GetStatus,
-    SetFpsCap { fps: u32 },
-    SetMuted { muted: bool },
+    SetFpsCap {
+        fps: u32,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    /// 播放列表轮换：items 为完整壁纸条目（host 无需再查库），
+    /// interval_secs 为轮换间隔；items 为空表示停用轮换。
+    SetPlaylist {
+        items: Vec<WallpaperItem>,
+        interval_secs: u64,
+    },
+    /// 任务栏主题：mode 取 system/clear/blur/acrylic，opacity 0.0..=1.0。
+    ApplyTaskbarTheme {
+        mode: String,
+        opacity: f64,
+    },
     Shutdown,
 }
 
@@ -88,6 +105,14 @@ mod tests {
             HostCommand::GetStatus,
             HostCommand::SetFpsCap { fps: 60 },
             HostCommand::SetMuted { muted: true },
+            HostCommand::SetPlaylist {
+                items: vec![sample_item()],
+                interval_secs: 600,
+            },
+            HostCommand::ApplyTaskbarTheme {
+                mode: "acrylic".into(),
+                opacity: 0.85,
+            },
             HostCommand::Shutdown,
         ];
 
@@ -107,6 +132,26 @@ mod tests {
 
         let line = encode_line(&HostCommand::GetStatus).expect("encode");
         assert_eq!(line, "{\"cmd\":\"get_status\"}\n");
+
+        let line = encode_line(&HostCommand::ApplyTaskbarTheme {
+            mode: "clear".into(),
+            opacity: 0.5,
+        })
+        .expect("encode");
+        assert_eq!(
+            line,
+            "{\"cmd\":\"apply_taskbar_theme\",\"mode\":\"clear\",\"opacity\":0.5}\n"
+        );
+
+        let line = encode_line(&HostCommand::SetPlaylist {
+            items: vec![],
+            interval_secs: 1800,
+        })
+        .expect("encode");
+        assert_eq!(
+            line,
+            "{\"cmd\":\"set_playlist\",\"items\":[],\"interval_secs\":1800}\n"
+        );
     }
 
     #[test]

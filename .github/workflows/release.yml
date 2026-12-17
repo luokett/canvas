@@ -72,6 +72,58 @@ jobs:
         shell: pwsh
         run: cargo build --release -p canvas-app
 
+      # shell-runtime（任务栏/托盘/开始菜单美化，C++ 永久保留）：
+      # 宿主 + 探针 + sleeper 是纯 Win32，编不过必须红，不许出缺组件的 zip。
+      - name: Build shell-runtime (host/probe/sleeper)
+        shell: pwsh
+        run: |
+          cmake -S shell-runtime -B build-shell -A x64 -DCANVAS_BUILD_XAML_PLUGIN=OFF
+          if ($LASTEXITCODE -ne 0) { throw "shell-runtime cmake configure failed" }
+          cmake --build build-shell --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "shell-runtime build failed" }
+          foreach ($f in @("build-shell/Release/CanvasShellHost.exe",
+                           "build-shell/Release/CanvasExplorerProbe.dll",
+                           "build-shell/Release/canvas_injection_sleeper.exe")) {
+            if (-not (Test-Path $f)) { throw "shell-runtime artifact missing: $f" }
+          }
+          # 探针 DLL 必须导出插件 ABI，否则注入了也调不动。
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $exports = (& $dumpbin.FullName /exports build-shell/Release/CanvasExplorerProbe.dll) -join "`n"
+          foreach ($sym in @("CanvasPluginAbiVersion", "CanvasPluginInit",
+                             "CanvasPluginApplyTheme", "CanvasPluginShutdown")) {
+            if ($exports -notmatch $sym) { throw "CanvasExplorerProbe.dll missing export: $sym" }
+          }
+          Get-ChildItem build-shell/Release
+
+      # XAML 插件是美化本体，但依赖 Windows SDK 的 C++/WinRT 投影 + xamlOM.h；
+      # 按约定隔离为可选步骤：编不过不阻断主发布，但打包时会生成
+      # SHELL-RUNTIME-STATUS.txt 如实标注缺失并发出 warning，
+      # 不允许再出现"zip 出了但任务栏美化悄悄没了"。
+      - name: Build xaml-plugin (optional, non-blocking)
+        id: xaml
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cmake -S shell-runtime/xaml-plugin -B build-xaml -A x64
+          if ($LASTEXITCODE -ne 0) { throw "xaml-plugin cmake configure failed" }
+          cmake --build build-xaml --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "xaml-plugin build failed" }
+          if (-not (Test-Path build-xaml/Release/CanvasXamlPlugin.dll)) {
+            throw "CanvasXamlPlugin.dll missing after build"
+          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $exports = (& $dumpbin.FullName /exports build-xaml/Release/CanvasXamlPlugin.dll) -join "`n"
+          foreach ($sym in @("CanvasPluginAbiVersion", "CanvasPluginInit",
+                             "CanvasPluginApplyTheme", "CanvasPluginShutdown",
+                             "DllGetClassObject", "DllCanUnloadNow")) {
+            if ($exports -notmatch $sym) { throw "CanvasXamlPlugin.dll missing export: $sym" }
+          }
+          Get-ChildItem build-xaml/Release
+
       - name: Package zip
         shell: pwsh
         run: |
@@ -80,6 +132,29 @@ jobs:
           Copy-Item target/release/canvas-app.exe dist/
           Copy-Item mpv-dev/libmpv-2.dll dist/
           Copy-Item README.md dist/
+          # shell-runtime 产物必须与主程序同目录（触发侧按同目录查找）。
+          # 宿主两个名字都放：CanvasShellHost.exe 是原 Qt 客户端的查找名，
+          # canvas-shell-host.exe 是 Rust 侧约定名，内容相同。
+          Copy-Item build-shell/Release/CanvasShellHost.exe dist/
+          Copy-Item build-shell/Release/CanvasShellHost.exe dist/canvas-shell-host.exe
+          Copy-Item build-shell/Release/CanvasExplorerProbe.dll dist/
+          Copy-Item shell-runtime/AUDIT.md dist/
+          Copy-Item shell-runtime/README.md dist/SHELL-RUNTIME-README.md
+          $status = @(
+            "Canvas shell-runtime components in this package:",
+            "- CanvasShellHost.exe / canvas-shell-host.exe (same file, two names): included",
+            "- CanvasExplorerProbe.dll: included"
+          )
+          if (Test-Path build-xaml/Release/CanvasXamlPlugin.dll) {
+            Copy-Item build-xaml/Release/CanvasXamlPlugin.dll dist/
+            $status += "- CanvasXamlPlugin.dll: included (taskbar/tray/start-menu beautification available)"
+          } else {
+            $status += "- CanvasXamlPlugin.dll: MISSING - xaml-plugin failed to build in CI (see the 'Build xaml-plugin' step log). Taskbar/tray/start-menu beautification is NOT available in this package."
+            Write-Host "::warning::CanvasXamlPlugin.dll missing from package - taskbar beautification unavailable, see Build xaml-plugin step log"
+          }
+          $status += "See SHELL-RUNTIME-README.md for build/trigger instructions and AUDIT.md for the audit record."
+          $status | Set-Content dist/SHELL-RUNTIME-STATUS.txt -Encoding utf8
+          Get-Content dist/SHELL-RUNTIME-STATUS.txt
           Get-ChildItem dist
           Compress-Archive -Path dist/* -DestinationPath canvas-rust-windows-x64.zip -Force
 

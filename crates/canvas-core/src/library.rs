@@ -62,6 +62,21 @@ impl Library {
         self.save()
     }
 
+    /// 批量 add_or_update，只落盘一次（批量导入用，避免逐条写盘）。
+    pub fn add_or_update_many(&mut self, items: Vec<WallpaperItem>) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        for item in items {
+            if let Some(pos) = self.items.iter().position(|it| it.id == item.id) {
+                self.items[pos] = item;
+            } else {
+                self.items.push(item);
+            }
+        }
+        self.save()
+    }
+
     /// 删除指定 id；返回是否真的删除了条目。
     pub fn remove(&mut self, id: &str) -> Result<bool> {
         let before = self.items.len();
