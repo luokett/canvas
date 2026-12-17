@@ -84,7 +84,8 @@ pub fn gradient_color(mode: TaskbarMode, opacity: f64) -> u32 {
     if mode == TaskbarMode::System {
         return 0;
     }
-    let alpha = (normalize_opacity(opacity) * 255.0).round() as u32;
+    // 原版 tintOpacity 默认 96，染色要薄；滑杆映射 0..96 而非 0..255。
+    let alpha = (normalize_opacity(opacity) * 96.0).round() as u32;
     (alpha << 24) | (DEFAULT_TINT_ABGR & 0x00FF_FFFF)
 }
 
@@ -438,7 +439,7 @@ mod tests {
     fn gradient_color_alpha_and_tint() {
         assert_eq!(gradient_color(TaskbarMode::System, 0.5), 0);
         let color = gradient_color(TaskbarMode::Acrylic, 0.5);
-        assert_eq!(color >> 24, 128); // round(0.5*255)
+        assert_eq!(color >> 24, 48); // round(0.5*96)，原版量级
         assert_eq!(color & 0x00FF_FFFF, 0x0026_354D);
         assert_eq!(gradient_color(TaskbarMode::Clear, 0.0) >> 24, 0);
     }

@@ -221,16 +221,9 @@ fn main() {
     }
 
     if args.status {
-        let status = HostStatus {
-            state: PlaybackState::Idle,
-            current_id: None,
-            attached: false,
-            paused_reason: None,
-        };
-        if let Ok(json) = serde_json::to_string(&status) {
-            println!("{json}");
-        }
-        return;
+        // 无实例在跑：明确报未运行，不伪造 Idle 状态误导健康检查。
+        println!("{{\"running\":false}}");
+        std::process::exit(2);
     }
 
     let config_path = canvas_core::config::Config::default_path();

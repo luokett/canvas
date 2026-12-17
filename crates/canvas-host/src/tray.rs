@@ -73,8 +73,28 @@ pub fn spawn(tx: Sender<TrayAction>) {
             return;
         };
 
-        // _tray 在本线程存活，菜单事件驱动，不启动 GUI 框架或额外渲染循环。
-        while let Ok(event) = MenuEvent::receiver().recv() {
+        // _tray 在本线程存活。tray-icon 要求创建托盘的线程跑 Win32
+        // 消息泵，否则点击/菜单消息永不派发（旧版托盘菜单必死）。
+        // PeekMessage 泵消息 + 非阻塞收菜单事件，空闲 30ms 休眠。
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+        };
+        let mut quit = false;
+        while !quit {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            let event = match MenuEvent::receiver().try_recv() {
+                Ok(event) => event,
+                Err(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                    continue;
+                }
+            };
             if event.id == toggle_id {
                 let _ = tx.send(TrayAction::TogglePause);
             } else if event.id == next_id {
@@ -93,7 +113,7 @@ pub fn spawn(tx: Sender<TrayAction>) {
                 let _ = tx.send(TrayAction::OpenPanel);
             } else if event.id == quit_id {
                 let _ = tx.send(TrayAction::Quit);
-                break;
+                quit = true;
             }
         }
     });

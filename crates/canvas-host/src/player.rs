@@ -102,6 +102,10 @@ impl Player {
         .clamp(0.0, 100.0);
 
         let mpv = libmpv2::Mpv::with_initializer(|init| {
+            // 不读用户 mpv.conf，免其 vo/wid 配置干扰壁纸播放。
+            init.set_property("config", "no")?;
+            init.set_property("osc", "no")?;
+            init.set_property("input-default-bindings", "no")?;
             init.set_property("wid", hwnd as i64)?;
             // 硬解优先，驱动不支持时 auto-safe 自动回退，避免壁纸进程卡死。
             init.set_property("hwdec", "auto-safe")?;

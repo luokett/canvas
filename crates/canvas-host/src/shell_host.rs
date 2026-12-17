@@ -59,10 +59,12 @@ pub fn state_text(mode: TaskbarMode, opacity: f64, light_theme: bool) -> String 
     } else {
         0x0020_2020
     };
+    // 原版固定值 Blur=24/Acrylic=45（染色要薄）；滑杆 0..1 映射到
+    // 0..96 量级，默认 1.0 也不再是实心条。
     let opacity_byte = if mode == TaskbarMode::Clear {
         0
     } else {
-        (normalize_opacity(opacity) * 255.0).round() as u32
+        (normalize_opacity(opacity) * 96.0).round() as u32
     };
     format!(
         "enabled=1;mode={};opacity={};tint={};overflow=2",
@@ -585,12 +587,12 @@ mod tests {
     fn state_text_matches_shell_protocol() {
         // README 示例形态：enabled=1;mode=2;opacity=24;tint=2105376;overflow=2
         assert_eq!(
-            state_text(TaskbarMode::Blur, 24.0 / 255.0, false),
+            state_text(TaskbarMode::Blur, 0.25, false),
             "enabled=1;mode=2;opacity=24;tint=2105376;overflow=2"
         );
         assert_eq!(
             state_text(TaskbarMode::Acrylic, 0.4, true),
-            "enabled=1;mode=3;opacity=102;tint=15987699;overflow=2"
+            "enabled=1;mode=3;opacity=38;tint=15987699;overflow=2"
         );
         // 全透明固定 opacity=0（真透明，不染色）。
         assert_eq!(
