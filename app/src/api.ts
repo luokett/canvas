@@ -451,8 +451,8 @@ export function normalizeTaskbarMode(raw: string | null | undefined): TaskbarThe
 export async function applyTaskbarTheme(
   mode: TaskbarThemeMode,
   opacity: number,
-): Promise<void> {
-  await invoke<void>("apply_taskbar_theme", { mode, opacity });
+): Promise<string> {
+  return invoke<string>("apply_taskbar_theme", { mode, opacity });
 }
 
 export async function checkUpdate(): Promise<UpdateInfo> {

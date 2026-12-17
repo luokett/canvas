@@ -160,8 +160,32 @@ fn allocate_console() {
     }
 }
 
+/// GUI 子系统无控制台，eprintln 全部蒸发、故障无从排查（主人实测
+/// 「功能都不行」却无任何日志）。把 panic 与关键日志落到配置目录
+/// canvas-host.log，用户可直接回传。
+#[cfg(windows)]
+fn init_file_log() {
+    let dir = canvas_core::config::Config::default_path()
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("canvas-host.log");
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(file, "panic: {info}");
+        }
+    }));
+}
+
 #[cfg(windows)]
 fn main() {
+    init_file_log();
     let args = parse_arguments();
     if args.help || args.status {
         allocate_console();
@@ -427,22 +451,24 @@ impl Runtime {
         }
     }
 
-    /// 任务栏主题：shell 运行时可用时走注入插件（任务栏+托盘+开始菜单），
-    /// 否则回退原生 accent。模式/透明度持久化到配置，启动时恢复。
+    /// 任务栏主题：原生 accent 永远先施加（同步、可验证、注入失败也有
+    /// 效果），shell 运行时可用时再叠加注入插件（任务栏+托盘+开始菜单
+    /// 的 XAML 表面）。旧版文件齐全就跳过原生、注入失败静默无效果，
+    /// 主人实测美化完全不行即此。模式/透明度持久化，启动时恢复。
     fn apply_taskbar_theme(&mut self, mode: taskbar::TaskbarMode, opacity: f64) {
         let opacity = taskbar::normalize_opacity(opacity);
+        let report = self.taskbar.apply(mode, opacity);
+        eprintln!(
+            "canvas-host: 任务栏原生 accent applied={} primary={} secondary={} xaml={} api={} shell_available={}",
+            report.applied,
+            report.primary_found,
+            report.secondary_found,
+            report.xaml_surfaces,
+            report.api_available,
+            self.shell.available()
+        );
         if self.shell.available() {
             self.shell.apply(mode, opacity);
-            // 插件接管时清掉原生 accent，避免双重染色。
-            if self.taskbar.mode() != taskbar::TaskbarMode::System {
-                self.taskbar.restore();
-            }
-        } else {
-            let report = self.taskbar.apply(mode, opacity);
-            eprintln!(
-                "canvas-host: shell 运行时不可用，任务栏美化走原生 accent（applied={} primary={} secondary={}）",
-                report.applied, report.primary_found, report.secondary_found
-            );
         }
         self.state.config.taskbar_mode = mode.as_str().to_string();
         self.state.config.taskbar_opacity = opacity;

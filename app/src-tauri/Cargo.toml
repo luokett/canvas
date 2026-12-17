@@ -10,6 +10,12 @@ description = "Canvas 控制面板（Tauri 2 界面进程）"
 name = "canvas_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# CI 用 cargo build 直接编译（非 tauri CLI）：custom-protocol 必须默认开启，
+# 否则 Tauri 判定为 dev 模式（is_dev=true），生产语义错误且加 devUrl 即白屏。
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

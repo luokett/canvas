@@ -1,0 +1,3 @@
+# 静态链接 CRT：发布 zip 不带 VC++ 运行库，干净机器双击无反应。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

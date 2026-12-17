@@ -279,14 +279,27 @@ fn apply_taskbar_theme(
     state: State<'_, AppState>,
     mode: String,
     opacity: f64,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let opacity = opacity.clamp(0.0, 1.0);
     let mut config = Config::load(&state.config_path).map_err(|e| e.to_string())?;
     config.taskbar_mode = mode.clone();
     config.taskbar_opacity = opacity;
     config.save(&state.config_path).map_err(|e| e.to_string())?;
     send_to_host(&HostCommand::ApplyTaskbarTheme { mode, opacity })?;
-    Ok(())
+    // 如实回报 shell 组件是否齐全，避免插件缺失时界面假成功。
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.to_path_buf()));
+    let shell_ok = dir.as_ref().is_some_and(|d| {
+        (d.join("CanvasShellHost.exe").is_file() || d.join("canvas-shell-host.exe").is_file())
+            && d.join("CanvasXamlPlugin.dll").is_file()
+    });
+    Ok(if shell_ok {
+        "原生 accent + XAML 插件已下发".to_string()
+    } else {
+        "仅原生 accent（同目录缺 CanvasShellHost.exe/CanvasXamlPlugin.dll，托盘/开始菜单美化不可用）"
+            .to_string()
+    })
 }
 
 /// 设为当前壁纸：查库 → 经命名管道发给 canvas-host。

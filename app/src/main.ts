@@ -125,6 +125,7 @@ let hostStatus: HostStatus = {
   paused_reason: null,
 };
 let hostReachable = false;
+let hostError = "";
 let config: AppConfig | null = null;
 let filter: FilterKind = "all";
 let searchQuery = "";
@@ -449,7 +450,9 @@ function renderStatus(): void {
   hostDot.className = "status-dot";
   if (!hostReachable) {
     hostDot.classList.add("is-offline");
-    hostStatusText.textContent = "引擎未连接";
+    hostStatusText.textContent = hostError
+      ? `引擎未连接：${hostError}`
+      : "引擎未连接";
     pauseButton.textContent = "启动引擎";
   } else if (hostStatus.state === "playing") {
     hostDot.classList.add("is-online");
@@ -479,12 +482,14 @@ async function refreshStatus(): Promise<void> {
     const previousId = hostStatus.current_id;
     hostStatus = await getStatus();
     hostReachable = true;
+    hostError = "";
     renderStatus();
     if (previousId !== hostStatus.current_id) refreshCardBadges();
   } catch (error) {
     hostReachable = false;
+    hostError = errorMessage(error);
     renderStatus();
-    hostStatusText.title = errorMessage(error);
+    hostStatusText.title = hostError;
   }
 }
 
@@ -1165,12 +1170,12 @@ element<HTMLButtonElement>("taskbar-apply-button").addEventListener("click", (ev
   void (async () => {
     button.disabled = true;
     try {
-      await applyTaskbarTheme(taskbarMode, taskbarOpacity);
+      const detail = await applyTaskbarTheme(taskbarMode, taskbarOpacity);
       if (config) {
         config = { ...config, taskbar_mode: taskbarMode, taskbar_opacity: taskbarOpacity };
       }
       const label = { system: "关闭", clear: "全透明", blur: "毛玻璃", acrylic: "亚克力" }[taskbarMode];
-      taskbarNote.textContent = `已应用：${label} · 不透明度 ${Math.round(taskbarOpacity * 100)}%`;
+      taskbarNote.textContent = `已应用：${label} · 不透明度 ${Math.round(taskbarOpacity * 100)}% · ${detail}`;
       setMessage(taskbarNote.textContent);
       toast("任务栏主题已应用", "success");
     } catch (error) {
