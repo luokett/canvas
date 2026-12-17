@@ -73,29 +73,63 @@ jobs:
         run: cargo build --release -p canvas-app
 
       # shell-runtime（任务栏/托盘/开始菜单美化，C++ 永久保留）：
-      # 宿主 + 探针 + sleeper 是纯 Win32，编不过必须红，不许出缺组件的 zip。
-      - name: Build shell-runtime (host/probe/sleeper)
-        shell: pwsh
+      # 宿主 + 探针 + sleeper 原仓就是 MinGW 构建（源码多处 MinGW 习语：
+      # wmain 入口、宽 printf 的 %ls），改 MSVC 后 CI run 49970055144
+      # 第 11 步编译失败且日志拿不到，故改回原工具链 msys2 mingw64。
+      # 编不过必须红，不许出缺组件的 zip。
+      - name: Setup MSYS2 (mingw64 toolchain for shell-runtime)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          # minimal：Windows PATH 只漏默认系统目录进 MSYS2，避免 runner
+          # 自带的 MSVC 版 cmake 等同名工具影子掉 mingw64 的工具链。
+          path-type: minimal
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-binutils
+
+      - name: Build shell-runtime (host/probe/sleeper, MinGW)
+        shell: msys2 {0}
         run: |
-          cmake -S shell-runtime -B build-shell -A x64 -DCANVAS_BUILD_XAML_PLUGIN=OFF
-          if ($LASTEXITCODE -ne 0) { throw "shell-runtime cmake configure failed" }
-          cmake --build build-shell --config Release --parallel
-          if ($LASTEXITCODE -ne 0) { throw "shell-runtime build failed" }
-          foreach ($f in @("build-shell/Release/CanvasShellHost.exe",
-                           "build-shell/Release/CanvasExplorerProbe.dll",
-                           "build-shell/Release/canvas_injection_sleeper.exe")) {
-            if (-not (Test-Path $f)) { throw "shell-runtime artifact missing: $f" }
-          }
+          set -euo pipefail
+          gcc --version
+          # Ninja 是单配置生成器：产物直接在 build-shell/ 下，无 Release
+          # 子目录（打包步骤路径已同步）。静态链接（-static）与 wmain 的
+          # -municode 在 shell-runtime/CMakeLists.txt 的 MINGW 分支里：
+          # 探针要注入 explorer.exe，不能依赖 MinGW 运行库 DLL。
+          cmake -S shell-runtime -B build-shell -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCANVAS_BUILD_XAML_PLUGIN=OFF
+          cmake --build build-shell --parallel
+          for f in build-shell/CanvasShellHost.exe \
+                   build-shell/CanvasExplorerProbe.dll \
+                   build-shell/canvas_injection_sleeper.exe; do
+            test -f "$f" || { echo "shell-runtime artifact missing: $f"; exit 1; }
+          done
           # 探针 DLL 必须导出插件 ABI，否则注入了也调不动。
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -property installationPath
-          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
-          $exports = (& $dumpbin.FullName /exports build-shell/Release/CanvasExplorerProbe.dll) -join "`n"
-          foreach ($sym in @("CanvasPluginAbiVersion", "CanvasPluginInit",
-                             "CanvasPluginApplyTheme", "CanvasPluginShutdown")) {
-            if ($exports -notmatch $sym) { throw "CanvasExplorerProbe.dll missing export: $sym" }
-          }
-          Get-ChildItem build-shell/Release
+          exports="$(objdump -p build-shell/CanvasExplorerProbe.dll)"
+          for sym in CanvasPluginAbiVersion CanvasPluginInit \
+                     CanvasPluginApplyTheme CanvasPluginShutdown; do
+            grep -qw "$sym" <<<"$exports" \
+              || { echo "CanvasExplorerProbe.dll missing export: $sym"; exit 1; }
+          done
+          # 静态链接实证：三个产物都不许依赖 MinGW 运行库 DLL
+          # （libgcc/libstdc++/libwinpthread），否则在没装 MSYS2 的
+          # 机器上起不来、注入 explorer.exe 更会直接失败。
+          for f in build-shell/CanvasShellHost.exe \
+                   build-shell/CanvasExplorerProbe.dll \
+                   build-shell/canvas_injection_sleeper.exe; do
+            deps="$(objdump -p "$f" | grep 'DLL Name:' || true)"
+            echo "$f depends on:"
+            echo "$deps"
+            if grep -qiE 'libgcc|libstdc\+\+|libwinpthread' <<<"$deps"; then
+              echo "MinGW runtime DLL dependency leaked into $f (static link broken)"
+              exit 1
+            fi
+          done
+          ls -l build-shell
 
       # XAML 插件是美化本体，但依赖 Windows SDK 的 C++/WinRT 投影 + xamlOM.h；
       # 按约定隔离为可选步骤：编不过不阻断主发布，但打包时会生成
@@ -135,9 +169,10 @@ jobs:
           # shell-runtime 产物必须与主程序同目录（触发侧按同目录查找）。
           # 宿主两个名字都放：CanvasShellHost.exe 是原 Qt 客户端的查找名，
           # canvas-shell-host.exe 是 Rust 侧约定名，内容相同。
-          Copy-Item build-shell/Release/CanvasShellHost.exe dist/
-          Copy-Item build-shell/Release/CanvasShellHost.exe dist/canvas-shell-host.exe
-          Copy-Item build-shell/Release/CanvasExplorerProbe.dll dist/
+          # MinGW/Ninja 单配置产物在 build-shell/ 下，无 Release 子目录。
+          Copy-Item build-shell/CanvasShellHost.exe dist/
+          Copy-Item build-shell/CanvasShellHost.exe dist/canvas-shell-host.exe
+          Copy-Item build-shell/CanvasExplorerProbe.dll dist/
           Copy-Item shell-runtime/AUDIT.md dist/
           Copy-Item shell-runtime/README.md dist/SHELL-RUNTIME-README.md
           $status = @(
